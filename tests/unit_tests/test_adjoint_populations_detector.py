@@ -519,6 +519,11 @@ def test_direct_share(run_in_tmpdir):
         pops = sp.adjoint_populations
         response = pops.detector_response(sp.get_tally(name='detector'))
 
+    assert response.populations is pops
+    w = response.fission_weights()
+    assert w.shape == (len(pops.probe_fission_nuclides), response.n_origins)
+    assert w.sum() == pytest.approx(1.0)
+
     # r is the trees' prompt and delayed signal
     signal = response.signal()
     fission = sum(v for k, v in signal.items()

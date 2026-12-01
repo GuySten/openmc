@@ -1363,6 +1363,34 @@ class DetectorResponse:
     def n_origins(self):
         return self.values.shape[2]
 
+    @property
+    def populations(self):
+        """The :class:`AdjointPopulations` this response was read from."""
+        return self._pops
+
+    def fission_weights(self):
+        """Share of the probe lines' fission weight emitted in each
+        fissioning-nuclide bin and origin element: the weights that mix
+        their photon importances into the response to a photon born at an
+        average fission.
+
+        Returns
+        -------
+        numpy.ndarray
+            Shape (fissioning-nuclide bins, origins), summing to one
+
+        """
+        pops = self._pops
+        n_f = len(pops.probe_fission_nuclides)
+        K, T = len(pops.probe_energies), len(pops.probe_targets)
+        # the first probe line's category of each bin carries its weight
+        w = np.array([[self.source[:, self._off_probe + 3 * (j * K * T),
+                                   o].mean()
+                       for o in range(self.n_origins)] for j in range(n_f)])
+        if w.sum() <= 0.0:
+            raise ValueError('The detector trees have no probe source.')
+        return w / w.sum()
+
     def _mean(self, x):
         n = x.shape[0]
         m = x.mean(axis=0)
@@ -1634,17 +1662,9 @@ def _detector_direct_batches(resp, target, energies, cross_sections):
     """Per-batch direct response to a photon born at a fission, mixed over
     the fissioning-nuclide bins and the origin elements by the fission
     weight that emits the probe lines in each."""
-    pops = resp._pops
-    names = pops.probe_fission_nuclides
-    K, T = len(pops.probe_energies), len(pops.probe_targets)
+    names = resp.populations.probe_fission_nuclides
     energies = np.atleast_1d(np.asarray(energies, float))
-    # fission weight per bin and origin: the first probe line's category
-    w = np.array([[resp.source[:, resp._off_probe + 3 * (j * K * T), o].mean()
-                   for o in range(resp.n_origins)]
-                  for j in range(len(names))])
-    if w.sum() <= 0.0:
-        raise ValueError('The detector trees have no probe source.')
-    w = w / w.sum()
+    w = resp.fission_weights()
     out = np.zeros((energies.size, resp.n_batches))
     for j, name in enumerate(names):
         for o in range(resp.n_origins):

@@ -23,6 +23,7 @@ from openmc.filter import (
     EnergyFunctionFilter,
     DelayedGroupFilter,
     FilterMeta,
+    RealFilter,
     MeshFilter,
     MeshBornFilter,
 )
@@ -2174,14 +2175,15 @@ class Tally(IDManagerMixin):
         # Build a new array shape with one dimension per filter or expand
         # multidimensional filters if desired
         new_shape = tuple()
-        idx0 = None
-        for i, f in enumerate(self.filters):
+        mesh_axes = []
+        for f in self.filters:
             if expand_dims:
                 # Mesh filter indices are backwards so we need to flip them
                 if type(f) in {MeshFilter, MeshBornFilter}:
                     fshape = f.shape[::-1]
+                    idx0 = len(new_shape)
+                    mesh_axes.append((idx0, idx0 + len(fshape) - 1))
                     new_shape += fshape
-                    idx0, idx1 = i, i + len(fshape) - 1
                 else:
                     new_shape += f.shape
             else:
@@ -2192,9 +2194,9 @@ class Tally(IDManagerMixin):
         # Reshape the data with one dimension for each filter
         data = np.reshape(data, new_shape)
 
-        # If we had a MeshFilter we should swap the axes to have the same shape
-        # for the data and the filter
-        if idx0 is not None:
+        # Restore the spatial axis order for every mesh filter. Earlier
+        # expanded filters may contribute more than one array dimension.
+        for idx0, idx1 in mesh_axes:
             data = np.swapaxes(data, idx0, idx1)
 
         return data
@@ -3381,11 +3383,17 @@ class Tally(IDManagerMixin):
                 # Remove and/or reorder filter bins to user specifications
                 bin_indices = [f.get_bin_index(b)
                                for b in filter_bins[i]]
-                bin_indices = np.unique(bin_indices)
 
                 # Set bins for sliced filter
                 new_filter = copy.copy(f)
-                new_filter.bins = [f.bins[i] for i in bin_indices]
+                bins = [f.bins[i] for i in bin_indices]
+                if isinstance(new_filter, RealFilter):
+                    # RealFilter validates that bins are monotonically
+                    # increasing when users define a filter. A derived tally
+                    # slice may intentionally request a different order.
+                    new_filter._bins = np.asarray(bins)
+                else:
+                    new_filter.bins = bins
 
                 # Set number of bins manually for mesh/distribcell filters
                 if filter_type is DistribcellFilter:
@@ -3393,7 +3401,7 @@ class Tally(IDManagerMixin):
 
                 # Replace existing filter with new one
                 for j, test_filter in enumerate(new_tally.filters):
-                    if isinstance(test_filter, filter_type):
+                    if type(test_filter) is filter_type:
                         new_tally.filters[j] = new_filter
 
         # If original tally was sparse, sparsify the sliced tally

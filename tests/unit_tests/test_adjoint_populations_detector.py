@@ -505,3 +505,52 @@ def test_probe_reactions_grow_detector_trees(run_in_tmpdir):
                     response.values[:, off_probe + 3 * (K + k) + 2, 0]).mean()
         assert importance.fold([e], [1.0]).n == pytest.approx(expected,
                                                                rel=1e-9)
+
+
+def test_direct_share(run_in_tmpdir):
+    """The direct share after shutdown from the critical run: D from the
+    detector trees, the photon's worth from the probes, r from the trees'
+    fission neutrons, F = I r k_s / (1 - k_s), share D / (D + F)."""
+    from uncertainties import ufloat
+    model, det, _ = detector_model(photoneutrons=True)
+    sp_path = model.run(**run_kwargs())
+    heavy_water = model.materials[1]
+    with openmc.StatePoint(sp_path) as sp:
+        pops = sp.adjoint_populations
+        response = pops.detector_response(sp.get_tally(name='detector'))
+
+    # r is the trees' prompt and delayed signal
+    signal = response.signal()
+    fission = sum(v for k, v in signal.items()
+                  if k not in ('photoneutrons', 'total'))
+    assert response.fission_reading().n == pytest.approx(fission.n)
+
+    energies = pops.probe_energies[[0, -1]]
+    k_s = 0.9
+    res = response.direct_share(heavy_water, k_s, energies=energies)
+    assert np.array_equal(res['energy'], energies)
+    nu = pops.fission_neutrons_per_fission
+    r = response.fission_reading().n
+    worth = pops.photon_worth(heavy_water, energies)
+    for i, E in enumerate(energies):
+        # one bin and one origin: D is the detector photon importance
+        D = response.photon_importance(heavy_water).fold([E], [1.0]).n
+        I = nu * pops.probe_importance(heavy_water).fold([E], [1.0]).n
+        assert res['direct'][i].n == pytest.approx(D)
+        assert res['worth'][i].n == pytest.approx(I)
+        assert worth[i].n == pytest.approx(I)
+        F = I * r * k_s / (1.0 - k_s)
+        assert res['descendants'][i].n == pytest.approx(F)
+        assert res['share'][i].n == pytest.approx(D / (D + F))
+        assert 0.0 < res['share'][i].n < 1.0
+        assert res['share'][i].s > 0.0
+    # the share falls as the shut-down core multiplies more
+    deeper = response.direct_share(heavy_water, 0.5, energies=energies)
+    assert np.all([a.n > b.n for a, b in zip(deeper['share'], res['share'])])
+    # r may come from an ordinary tally instead
+    given = response.direct_share(heavy_water, k_s, energies=energies,
+                                  reading=ufloat(2.0 * r, 0.0))
+    assert given['descendants'][0].n == pytest.approx(
+        2.0 * res['descendants'][0].n)
+    with pytest.raises(ValueError, match='k_shutdown'):
+        response.direct_share(heavy_water, 1.0)

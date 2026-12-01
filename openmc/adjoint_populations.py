@@ -857,6 +857,61 @@ class AdjointPopulations:
                                i_f, target, rtol=rtol, floor=floor,
                                e_max=e_max, name=name)
 
+    @property
+    def fission_neutrons_per_fission(self):
+        """Fission neutrons per fission of the run, nu: the particles per
+        generation over the probed fission weight (w/k sigma_f/sigma_t) of
+        the fissioning-nuclide bins, both per batch."""
+        self._check_probes()
+        n_f = len(self.probe_fission_nuclides)
+        fw = self.probe_fission_weight[:, :n_f].sum(axis=1).mean()
+        return self.n_particles / fw
+
+    def _worth_batches(self, target, energies, depth, cross_sections):
+        """Per-batch numerator and denominator of the photon worth: the
+        fold of one photon per fission, summed over the fissioning-nuclide
+        bins, and the fission-root importance."""
+        energies = np.atleast_1d(np.asarray(energies, float))
+        num = np.zeros((energies.size, self.n_batches))
+        den = None
+        for name in self.probe_fission_nuclides:
+            P = self.probe_importance(target, nuclide=name, depth=depth,
+                                      cross_sections=cross_sections)
+            for i, E in enumerate(energies):
+                num[i] += P.fold_batches([E], [1.0])
+            den = P._fission
+        return energies, num, den
+
+    def photon_worth(self, target, energies, depth=None,
+                     cross_sections=None):
+        """Worth of a photon born at a fission, in fission neutrons: the
+        fission chains its photoneutrons start, relative to those of one
+        fission neutron of the run, read at depth n_generation (or
+        ``depth``).
+
+        Parameters
+        ----------
+        target, depth, cross_sections
+            As for :meth:`probe_importance`
+        energies : float or Iterable of float
+            Photon energies [eV]
+
+        Returns
+        -------
+        numpy.ndarray of uncertainties.UFloat
+            One value per energy, with the batch standard deviation
+
+        """
+        self._check_probes()
+        energies, num, den = self._worth_batches(target, energies, depth,
+                                                 cross_sections)
+        n_f = len(self.probe_fission_nuclides)
+        fws = self.probe_fission_weight[:, :n_f].sum(axis=1)
+        n = self.n_particles
+        return np.array([_delta(lambda a, b, c: n / c * a / b,
+                                [num[i], den, fws])
+                         for i in range(energies.size)])
+
     def probe_importances(self, target, depth=None, rtol=0.01, floor=1.0e-3,
                           e_max=None, cross_sections=None, reactions=False):
         """:meth:`probe_importance` for every fissioning-nuclide bin, and with
@@ -1443,6 +1498,188 @@ class DetectorResponse:
             floor=floor, e_max=e_max, name=name,
             ray_lines=pops.ray_photon_energies if rays else None,
             ray_direct=ray_direct if rays else None)
+
+    def _fission_reading_batches(self):
+        n = self._pops.n_particles
+        if n is None:
+            raise ValueError('The number of particles is unknown.')
+        s = (self.values * self.source).sum(axis=2) / n
+        return s[:, :self._off_pn].sum(axis=1)
+
+    def fission_reading(self):
+        """Reading of one generation of fission neutrons (prompt and
+        delayed) per fission neutron of the run, r: the detector trees'
+        steady-state signal of the fission neutrons, as an ordinary tally
+        of the same detector gives it, normalized like the tallies.
+
+        Returns
+        -------
+        uncertainties.UFloat
+
+        """
+        r = self._fission_reading_batches()
+        return self._mean(r[:, None])[0]
+
+    def direct_response(self, target, energies, cross_sections=None):
+        """Direct detector reading per photon born at a fission: the
+        reading of its photoneutrons before any fission, mixed over the
+        fissioning-nuclide bins and the origin elements by their fission
+        weight (:meth:`photon_importance` folded with one photon).
+
+        Parameters
+        ----------
+        target, cross_sections
+            As for :meth:`photon_importance`
+        energies : float or Iterable of float
+            Photon energies [eV]
+
+        Returns
+        -------
+        numpy.ndarray of uncertainties.UFloat
+
+        """
+        energies, d = _detector_direct_batches(self, target, energies,
+                                               cross_sections)
+        return np.array([_delta(lambda a: a, [d[i]])
+                         for i in range(energies.size)])
+
+    def direct_share(self, target, k_shutdown, energies=None, reading=None,
+                     cross_sections=None):
+        """Direct photoneutron share of the detector reading after
+        shutdown, per photon line, from this eigenvalue run of the critical
+        state and the shut-down k.
+
+        A photon of energy E born at a fission gives the detector D(E)
+        through its photoneutrons (the detector trees) and, through their
+        descendants in the shut-down core, assuming the rods leave the flux
+        shape unchanged,
+
+            F(E) = I(E) r k_s / (1 - k_s)
+
+        with I(E) the photon's worth in fission neutrons
+        (:meth:`AdjointPopulations.photon_worth`) and r the reading of one
+        generation of fission neutrons (:meth:`fission_reading`). The share
+        is D / (D + F). On a test core it was within about 30 % of the
+        exact share of fixed-source runs, too high or too low depending on
+        k_s: an estimate, not a bound.
+
+        Parameters
+        ----------
+        target, cross_sections
+            As for :meth:`photon_importance`
+        k_shutdown : float
+            k of the shut-down core, k_s < 1
+        energies : float or Iterable of float, optional
+            Photon energies [eV]; the probe lines if None
+        reading : float or uncertainties.UFloat, optional
+            r from an ordinary tally of the same detector (per source
+            particle), in place of the detector trees'
+
+        Returns
+        -------
+        dict of str to numpy.ndarray
+            'energy' [eV], and per energy as uncertainties.UFloat:
+            'direct' (D), 'worth' (I), 'descendants' (F) and 'share'
+
+        """
+        k = float(k_shutdown)
+        if not 0.0 < k < 1.0:
+            raise ValueError('k_shutdown must lie between 0 and 1.')
+        pops = self._pops
+        if energies is None:
+            energies = pops.probe_energies
+        energies, d = _detector_direct_batches(self, target, energies,
+                                               cross_sections)
+        _, num, den = pops._worth_batches(target, energies, None,
+                                          cross_sections)
+        n_f = len(pops.probe_fission_nuclides)
+        fws = pops.probe_fission_weight[:, :n_f].sum(axis=1)
+        n = pops.n_particles
+        m = k / (1.0 - k)
+        # r per batch from the detector trees, or an independent value
+        if reading is None:
+            r_cols, extra = [self._fission_reading_batches()], ()
+        else:
+            rv = getattr(reading, 'n', reading)
+            rs = getattr(reading, 's', 0.0)
+            r_cols, extra = [], ((float(rv), float(rs)),)
+
+        # D, I and r from the batch means of the direct response, the
+        # worth's numerator and denominator, the fission weight and r
+        def D(a, b, c, e, r):
+            return a
+
+        def I(a, b, c, e, r):
+            return n / e * b / c
+
+        def F(*v):
+            return I(*v) * v[4] * m
+
+        def S(*v):
+            return D(*v) / (D(*v) + F(*v))
+
+        def parts(i):
+            cols = [d[i], num[i], den, fws] + r_cols
+            return tuple(_delta(f, cols, extra) for f in (D, I, F, S))
+
+        res = [parts(i) for i in range(energies.size)]
+        return {'energy': energies,
+                'direct': np.array([r[0] for r in res]),
+                'worth': np.array([r[1] for r in res]),
+                'descendants': np.array([r[2] for r in res]),
+                'share': np.array([r[3] for r in res])}
+
+
+def _detector_direct_batches(resp, target, energies, cross_sections):
+    """Per-batch direct response to a photon born at a fission, mixed over
+    the fissioning-nuclide bins and the origin elements by the fission
+    weight that emits the probe lines in each."""
+    pops = resp._pops
+    names = pops.probe_fission_nuclides
+    K, T = len(pops.probe_energies), len(pops.probe_targets)
+    energies = np.atleast_1d(np.asarray(energies, float))
+    # fission weight per bin and origin: the first probe line's category
+    w = np.array([[resp.source[:, resp._off_probe + 3 * (j * K * T), o].mean()
+                   for o in range(resp.n_origins)]
+                  for j in range(len(names))])
+    if w.sum() <= 0.0:
+        raise ValueError('The detector trees have no probe source.')
+    w = w / w.sum()
+    out = np.zeros((energies.size, resp.n_batches))
+    for j, name in enumerate(names):
+        for o in range(resp.n_origins):
+            if w[j, o] == 0.0:
+                continue
+            P = resp.photon_importance(target, nuclide=name, origin=o,
+                                       cross_sections=cross_sections)
+            for i, E in enumerate(energies):
+                out[i] += w[j, o] * P.fold_batches([E], [1.0])
+    return energies, out
+
+
+def _delta(fn, columns, extra=()):
+    """fn of the batch means of ``columns`` with a delta-method standard
+    deviation over the batches; ``extra`` holds (value, sigma) of
+    independent inputs, passed after the columns."""
+    x = np.array([np.asarray(c, float) for c in columns])
+    m = x.mean(axis=1)
+    e = np.array([v for v, _ in extra], float)
+    se = np.array([s for _, s in extra], float)
+    args = np.concatenate([m, e])
+    f0 = fn(*args)
+    grad = np.zeros(args.size)
+    for i in range(args.size):
+        h = 1.0e-7 * (abs(args[i]) or 1.0)
+        a = args.copy()
+        a[i] += h
+        grad[i] = (fn(*a) - f0) / h
+    n = x.shape[1]
+    if n < 2:
+        return ufloat(f0, np.nan)
+    z = grad[:m.size] @ (x - m[:, None])
+    var = (z.std(ddof=1) / np.sqrt(n)) ** 2
+    var += float(((grad[m.size:] * se) ** 2).sum())
+    return ufloat(f0, np.sqrt(var))
 
 
 def _ratio(a, b):

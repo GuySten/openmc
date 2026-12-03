@@ -183,7 +183,15 @@ sub-elements:
     laboratory photoneutron energies the rays make (sampled over every
     photonuclear channel, the lines weighted as the comb draw weights them),
     so that every comb energy gets about the same share of the trees; not
-    below 1 eV. A coarse comb lets every line share most trees; the comb's linear interpolation is checked with
+    below 1 eV. A coarse comb lets every line share most trees, but a
+    line's photoneutrons are interpolated linearly in lethargy between
+    the comb energies around them, which a detector's response may not
+    follow: with 7 points, a detector reading behind a D2O/Be reflector
+    came out 12 % high at a line whose photoneutrons fell between comb
+    energies 2 and 10 MeV, while the fission worth stayed right; 28
+    points brought it within 1 %, at the same run time. Use 20 to 30
+    points when the rays feed detector trees. The interpolation of the
+    worth is checked with
     :meth:`openmc.AdjointPopulations.ray_comb_importance`. Turns on ray
     probes, as an alternative to ``photoneutron_ray_neutron_energies``.
 

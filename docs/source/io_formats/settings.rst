@@ -185,13 +185,15 @@ sub-elements:
     so that every comb energy gets about the same share of the trees; not
     below 1 eV. A coarse comb lets every line share most trees, but a
     line's photoneutrons are interpolated linearly in lethargy between
-    the comb energies around them, which a detector's response may not
-    follow: with 7 points, a detector reading behind a D2O/Be reflector
-    came out 12 % high at a line whose photoneutrons fell between comb
-    energies 2 and 10 MeV, while the fission worth stayed right; 28
-    points brought it within 1 %, at the same run time. Use 20 to 30
-    points when the rays feed detector trees. The interpolation of the
-    worth is checked with
+    the comb energies around them, which neither the importance nor a
+    detector's response need follow. In a core with a Be reflector the
+    importance nearly doubles between 2 and 10 MeV (Be(n,2n)), and with
+    7 points, whose energies there were 2.0 and 9.9 MeV, the importance
+    came out up to 8 % high and a detector reading 12 % high at a line
+    whose photoneutrons fell between them; 28 points brought the reading
+    within 1 %, at the same run time but with about twice the noise per
+    line. Use 20 to 30 points. The importance at each comb energy, from
+    which the interpolation can be judged, is given by
     :meth:`openmc.AdjointPopulations.ray_comb_importance`. Turns on ray
     probes, as an alternative to ``photoneutron_ray_neutron_energies``.
 

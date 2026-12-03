@@ -219,6 +219,19 @@ class Settings:
             gets about the same share of the trees; not below 1 eV. Turns on
             ray probes as ``photoneutron_ray_neutron_energies`` does, which
             it is an alternative to.
+        :photoneutron_ray_detector_comb_points: Number of energies of a
+            comb of the detector trees' own (int, at least 2), built as
+            ``photoneutron_ray_comb_points`` is: a ray root's detector trees
+            start on it instead of at the root's energy, so that the detector
+            reading can be resolved more finely in photoneutron energy than
+            the importance, at the cost of one-generation trees only.
+        :photoneutron_ray_detector_trees: Detector trees per ray root, each
+            at its own energy of the detector trees' comb (stratified), the
+            root's weight split among them (int, default 1; above 1 without
+            ``photoneutron_ray_detector_comb_points`` they use the rays'
+            comb). More trees on a fine comb bring the reading's noise back
+            down cheaply: a detector tree is one generation, an importance
+            tree ``n_generation``.
         :photoneutron_ray_refinement: The rays' photon lines are the probe
             lines with each interval subdivided this many times, linearly in
             energy (int, default 1). The rays give the uncollided part
@@ -1328,6 +1341,8 @@ class Settings:
                             'photoneutron_probe_trigger',
                             'photoneutron_probe_trigger_floor',
                             'photoneutron_ray_comb_points',
+                            'photoneutron_ray_detector_comb_points',
+                            'photoneutron_ray_detector_trees',
                             'photoneutron_ray_refinement',
                             'photoneutron_ray_probe_check',
                             'detector_tallies'))
@@ -1383,11 +1398,13 @@ class Settings:
                 cv.check_type(f'adjoint populations {key}', value, Real)
                 cv.check_greater_than(f'adjoint populations {key}', value, 0.0)
             elif key in ('photoneutron_ray_comb_points',
+                         'photoneutron_ray_detector_comb_points',
+                         'photoneutron_ray_detector_trees',
                          'photoneutron_ray_refinement'):
                 cv.check_type(f'adjoint populations {key}', value, Integral)
                 cv.check_greater_than(
                     f'adjoint populations {key}', value,
-                    2 if key == 'photoneutron_ray_comb_points' else 1,
+                    2 if key.endswith('comb_points') else 1,
                     equality=True)
             elif key == 'branchless_depth':
                 cv.check_type(f'adjoint populations {key}', value, Integral)
@@ -2900,6 +2917,8 @@ class Settings:
                 if text is not None:
                     value[key] = float(text)
             for key in ('photoneutron_ray_comb_points',
+                        'photoneutron_ray_detector_comb_points',
+                        'photoneutron_ray_detector_trees',
                         'photoneutron_ray_refinement', 'branchless_depth'):
                 text = get_text(elem, key)
                 if text is not None:

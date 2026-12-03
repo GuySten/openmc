@@ -194,6 +194,10 @@ extern double adjpop_ray_fraction;
 //! Neutron-comb energies built by the code when the comb is not given (0:
 //! rays only with a given comb)
 extern int adjpop_ray_comb_points;
+//! Number of energies of the detector trees' own ray comb (0: the rays'
+//! comb) and number of detector trees per ray root on it
+extern int adjpop_ray_detector_comb_points;
+extern int adjpop_ray_detector_trees;
 //! The rays' photon lines: the probe lines, each interval subdivided this
 //! many times
 extern int adjpop_ray_refinement;

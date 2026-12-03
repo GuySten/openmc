@@ -127,6 +127,8 @@ int n_probe_depth_bins()
 // set by init()
 vector<double> ray_lines;
 vector<double> ray_comb;
+// The detector trees' own comb (empty: they use ray_comb), set by init()
+vector<double> det_comb;
 int n_ray_lines()
 {
   return static_cast<int>(ray_lines.size());
@@ -699,6 +701,12 @@ struct RayRoot {
   Root root;
   int nbin;
   vector<double> factor;
+  //! The detector trees' roots, on the detector comb, each with its factors
+  //! per unit raw weight of the ray root (empty: the detector tree is the
+  //! ray root's own)
+  vector<Root> det_root;
+  vector<vector<double>> det_factor;
+  vector<double> det_wratio; //!< detector tree's weight over the ray root's
 };
 
 //! One straight segment of a ray: material, length, start and direction
@@ -811,7 +819,7 @@ void init_rays()
 //! by their photoneutron production and half equally; each line's
 //! photoneutrons are sampled over its channels (a centre-of-mass channel
 //! isotropic there and moved to the laboratory). Not below 1 eV.
-void build_ray_comb(int n)
+vector<double> build_comb(int n)
 {
   const int K = n_ray_lines();
   vector<std::pair<double, double>> sample; // (lethargy, weight)
@@ -866,7 +874,7 @@ void build_ray_comb(int n)
   double total = 0.0;
   for (const auto& x : sample)
     total += x.second;
-  ray_comb.assign(n, 0.0);
+  vector<double> comb(n, 0.0);
   double cum = 0.0;
   size_t i = 0;
   for (int j = 0; j < n; ++j) {
@@ -875,18 +883,18 @@ void build_ray_comb(int n)
       cum += sample[i].second;
       ++i;
     }
-    ray_comb[j] = std::exp(sample[i].first);
+    comb[j] = std::exp(sample[i].first);
   }
   // Strictly increasing
   for (int j = 1; j < n; ++j)
-    ray_comb[j] = std::max(ray_comb[j], ray_comb[j - 1] * 1.001);
+    comb[j] = std::max(comb[j], comb[j - 1] * 1.001);
+  return comb;
 }
 
 //! Linear-interpolation weights in lethargy of a photoneutron energy on the
 //! comb, held at the ends
-void comb_weights(double E, int& j0, double& w0)
+void comb_weights(const vector<double>& c, double E, int& j0, double& w0)
 {
-  const auto& c = ray_comb;
   const int M = static_cast<int>(c.size());
   if (E <= c.front()) {
     j0 = 0;
@@ -1051,6 +1059,10 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
   vector<double> fk(K, 0.0), sk(K, 0.0);
   vector<double> wc(static_cast<size_t>(K) * M, 0.0);
   vector<double> wt(static_cast<size_t>(K) * T * M, 0.0);
+  // The same on the detector trees' comb
+  const int Md = static_cast<int>(det_comb.size());
+  vector<double> wcd(static_cast<size_t>(K) * Md, 0.0);
+  vector<double> wtd(static_cast<size_t>(K) * T * Md, 0.0);
   for (int k = 0; k < K; ++k) {
     if (!(pk[k] > 0.0))
       continue;
@@ -1070,18 +1082,29 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
         fsum += c.share * dens[q];
         int j0;
         double w0;
-        comb_weights(E_lab[q], j0, w0);
+        comb_weights(ray_comb, E_lab[q], j0, w0);
         wc[static_cast<size_t>(k) * M + j0] += c.share * dens[q] * w0;
         wc[static_cast<size_t>(k) * M + j0 + 1] +=
           c.share * dens[q] * (1.0 - w0);
         wt[kt + j0] += c.share * dens[q] * w0;
         wt[kt + j0 + 1] += c.share * dens[q] * (1.0 - w0);
+        if (Md > 0) {
+          comb_weights(det_comb, E_lab[q], j0, w0);
+          const size_t kd = static_cast<size_t>(k) * Md;
+          const size_t ktd = (static_cast<size_t>(k) * T + c.target) * Md;
+          wcd[kd + j0] += c.share * dens[q] * w0;
+          wcd[kd + j0 + 1] += c.share * dens[q] * (1.0 - w0);
+          wtd[ktd + j0] += c.share * dens[q] * w0;
+          wtd[ktd + j0 + 1] += c.share * dens[q] * (1.0 - w0);
+        }
       }
     }
     if (!(ssum > 0.0) || !(fsum > 0.0))
       continue;
     for (int j = 0; j < M; ++j)
       wc[static_cast<size_t>(k) * M + j] /= fsum;
+    for (int j = 0; j < Md; ++j)
+      wcd[static_cast<size_t>(k) * Md + j] /= fsum;
     fk[k] = fsum / ssum;
     sk[k] = ssum;
   }
@@ -1159,6 +1182,66 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
   r.tag = 0;
   r.ebin = out.nbin * M + jc;
   r.seed_id = combine_ids({sid, 606});
+
+  // The detector trees, when they have a comb of their own: n energies on
+  // it, drawn as jc was but stratified over one uniform, each tree with its
+  // lines' factors over the probability of its energy and 1/n. A tree's
+  // weight is the ray root's times its own raw weight over the root's, so
+  // that its factors average one as the root's do.
+  out.det_root.clear();
+  out.det_factor.clear();
+  out.det_wratio.clear();
+  if (Md > 0) {
+    vector<double> qd(Md, 0.0);
+    for (int k = 0; k < K; ++k) {
+      if (!(b[k] > 0.0))
+        continue;
+      const double share = 0.5 * b[k] / bsum + 0.5 / n_live;
+      for (int j = 0; j < Md; ++j)
+        qd[j] += share * wcd[static_cast<size_t>(k) * Md + j];
+    }
+    double qds = 0.0;
+    for (int j = 0; j < Md; ++j)
+      qds += qd[j];
+    const int nt = settings::adjpop_ray_detector_trees;
+    const double u0 = prn(&s);
+    for (int i = 0; qds > 0.0 && i < nt; ++i) {
+      double xd = (u0 + i) / nt * qds;
+      int jd = 0;
+      for (; jd < Md - 1; ++jd) {
+        if (xd < qd[jd])
+          break;
+        xd -= qd[jd];
+      }
+      const double pj = qd[jd] / qds;
+      if (!(pj > 0.0))
+        continue;
+      vector<double> fac(static_cast<size_t>(K) * T, 0.0);
+      double Rd = 0.0;
+      for (int k = 0; k < K; ++k) {
+        if (!(b[k] > 0.0) || !(sk[k] > 0.0))
+          continue;
+        const double a = w_ray * Ysum * 2.0 / psum * pk[k] / sk[k] / pj / nt;
+        for (int t = 0; t < T; ++t) {
+          const size_t kt = static_cast<size_t>(k) * T + t;
+          fac[kt] = a * wtd[kt * Md + jd];
+          Rd += fac[kt];
+        }
+      }
+      Rd /= K;
+      if (!(Rd > 0.0))
+        continue;
+      for (auto& x : fac)
+        x /= Rd;
+      Root rd = r;
+      rd.E = det_comb[jd];
+      rd.wgt = Rd;
+      rd.seed_id = combine_ids({sid, 607, i});
+      out.det_root.push_back(rd);
+      out.det_factor.push_back(std::move(fac));
+      out.det_wratio.push_back(Rd / R);
+    }
+  }
   return true;
 }
 
@@ -1453,6 +1536,7 @@ void init()
                 "photoneutron_probe_energies.");
   ray_lines.clear();
   ray_comb.clear();
+  det_comb.clear();
   if (rays_requested()) {
     // The probe lines, each interval subdivided linearly in energy
     const auto& e = settings::adjpop_probe_energies;
@@ -1468,7 +1552,13 @@ void init()
       ray_comb.assign(2, 1.0); // placeholder so that rays_on() holds
     init_rays();
     if (settings::adjpop_ray_neutron_energies.empty())
-      build_ray_comb(settings::adjpop_ray_comb_points);
+      ray_comb = build_comb(settings::adjpop_ray_comb_points);
+    // The detector trees' comb: their own, or the rays' when only their
+    // number per ray root is raised
+    if (settings::adjpop_ray_detector_comb_points > 0)
+      det_comb = build_comb(settings::adjpop_ray_detector_comb_points);
+    else if (settings::adjpop_ray_detector_trees > 1)
+      det_comb = ray_comb;
   }
   ray_cast_target.assign(n_pbins(), 0.0);
   ray_root_target.assign(n_pbins(), 0.0);
@@ -2225,8 +2315,14 @@ void run_shadow_pass()
     if (detectors_on())
       for (const auto& g : grow) {
         const auto& rr = rroots[g.first];
-        add_detector_root(
-          rr.root, g.second, detector_category(rr.root), rr.factor);
+        if (det_comb.empty()) {
+          add_detector_root(
+            rr.root, g.second, detector_category(rr.root), rr.factor);
+          continue;
+        }
+        for (size_t i = 0; i < rr.det_root.size(); ++i)
+          add_detector_root(rr.det_root[i], g.second * rr.det_wratio[i],
+            detector_category(rr.det_root[i]), rr.det_factor[i]);
       }
     const auto n_grow = static_cast<int64_t>(grow.size());
 #pragma omp parallel for schedule(static)
@@ -2628,6 +2724,11 @@ void write_results(hid_t file_id)
   }
   if (rays_on()) {
     write_dataset(group, "ray_neutron_energies", ray_comb);
+    if (!det_comb.empty()) {
+      write_dataset(group, "ray_detector_neutron_energies", det_comb);
+      write_dataset(
+        group, "ray_detector_trees", settings::adjpop_ray_detector_trees);
+    }
     write_dataset(group, "ray_photon_energies", ray_lines);
     write_dataset(group, "ray_refinement", settings::adjpop_ray_refinement);
     // [batch][probe bin][line][target][depth]: uncollided photoneutron
@@ -2815,6 +2916,15 @@ void read_results(hid_t file_id)
   if (rays_on()) {
     check(read_vector("ray_photon_energies") == ray_lines &&
           read_vector("ray_neutron_energies") == ray_comb);
+    // The detector trees' comb, if any, and their number per ray root
+    check(object_exists(group, "ray_detector_neutron_energies") ==
+          !det_comb.empty());
+    if (!det_comb.empty()) {
+      int nt = 0;
+      read_dataset(group, "ray_detector_trees", nt);
+      check(read_vector("ray_detector_neutron_energies") == det_comb &&
+            nt == settings::adjpop_ray_detector_trees);
+    }
     rw = read_batches("ray_weight", batch_rw);
     rj = read_batches("ray_comb_weight", batch_rj);
     rf = read_batches("ray_fission_weight", batch_rf);
@@ -2935,6 +3045,7 @@ void clear()
   n_probe_histories = 0;
   ray_lines.clear();
   ray_comb.clear();
+  det_comb.clear();
   ray_sigt.clear();
   ray_sign.clear();
   ray_sigt_min.clear();

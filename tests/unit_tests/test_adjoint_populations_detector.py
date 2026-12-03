@@ -86,7 +86,9 @@ def test_settings_roundtrip(run_in_tmpdir):
     tally = openmc.Tally(tally_id=7)
     s = openmc.Settings()
     s.adjoint_populations = {'n_generation': 2,
-                             'detector_tallies': [tally, 9]}
+                             'detector_tallies': [tally, 9],
+                             'photoneutron_ray_detector_comb_points': 20,
+                             'photoneutron_ray_detector_trees': 4}
     assert s.adjoint_populations['detector_tallies'] == [7, 9]
     s.export_to_xml()
     assert openmc.Settings.from_xml().adjoint_populations == \
@@ -94,6 +96,10 @@ def test_settings_roundtrip(run_in_tmpdir):
 
     with pytest.raises(ValueError):
         s.adjoint_populations = {'n_generation': 2, 'detector_tallies': []}
+    with pytest.raises(ValueError):
+        s.adjoint_populations = {'photoneutron_ray_detector_comb_points': 1}
+    with pytest.raises(ValueError):
+        s.adjoint_populations = {'photoneutron_ray_detector_trees': 0}
     with pytest.raises(ValueError):
         s.adjoint_populations = {'n_generation': 2,
                                  'detector_tallies': [3, 3]}
@@ -154,20 +160,41 @@ def test_detector_trees_match_analog(run_in_tmpdir):
     assert abs(folded - a.mean.ravel()[0]) < 4.0 * sigma
 
 
-def test_ray_trees_match_probe_trees(run_in_tmpdir):
+@pytest.mark.parametrize('detector_comb', [
+    {},
+    {'photoneutron_ray_detector_comb_points': 6,
+     'photoneutron_ray_detector_trees': 3},
+    {'photoneutron_ray_detector_trees': 2},
+])
+def test_ray_trees_match_probe_trees(detector_comb, run_in_tmpdir):
     """With the ray check on, the probes' uncollided photoneutrons grow
     detector trees as well; per line, their response must agree with the
-    rays', whose shared trees are spread over the lines by their factors."""
+    rays', whose shared trees are spread over the lines by their factors,
+    also when the detector trees have a comb of their own or several trees
+    per ray root."""
     model, det, _ = detector_model(photoneutrons=True)
+    model.settings.adjoint_populations.update(detector_comb)
     sp_path = model.run(**run_kwargs())
 
     with openmc.StatePoint(sp_path) as sp:
         tally = sp.get_tally(name='detector')
         m = tally.mean.ravel()
         sd = tally.std_dev.ravel()
-        off_pn, off_probe, off_ray, n_cat = \
-            sp.adjoint_populations.detector_categories
+        pops = sp.adjoint_populations
+        off_pn, off_probe, off_ray, n_cat = pops.detector_categories
         runtime = sp.runtime
+        comb = pops.ray_neutron_energies
+        det_comb = pops.ray_detector_neutron_energies
+        n_trees = pops.ray_detector_trees
+
+    points = detector_comb.get('photoneutron_ray_detector_comb_points')
+    assert n_trees == detector_comb.get('photoneutron_ray_detector_trees', 1)
+    if points:
+        assert len(det_comb) == points
+    elif n_trees > 1:
+        np.testing.assert_array_equal(det_comb, comb)
+    else:
+        assert det_comb is None
 
     # Each part of the side populations is timed, within their total
     parts = ['shadow trees', 'probe lines', 'ray lines', 'detector trees']

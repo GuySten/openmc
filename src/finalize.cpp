@@ -136,6 +136,8 @@ int openmc_finalize()
   settings::adjpop_ray_allocation = 0;
   settings::adjpop_detector_tallies.clear();
   settings::adjpop_ray_comb_points = 0;
+  settings::adjpop_ray_detector_comb_points = 0;
+  settings::adjpop_ray_detector_trees = 1;
   settings::adjpop_ray_refinement = 1;
   settings::adjpop_ray_probe_check = false;
   settings::adjpop_root_fraction = 0.1;

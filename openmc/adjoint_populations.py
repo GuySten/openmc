@@ -161,6 +161,11 @@ class AdjointPopulations:
         [batch, nuclide bin, comb energy, depth]
     ray_neutron_energies : numpy.ndarray or None
         The photoneutron comb [eV]
+    ray_detector_neutron_energies : numpy.ndarray or None
+        The detector trees' own photoneutron comb [eV] (None: they start at
+        their ray root's energy)
+    ray_detector_trees : int
+        Detector trees per ray root
     ray_fission_weight : numpy.ndarray or None
         Fission weight of the events the rays were cast from, [batch,
         nuclide bin]
@@ -289,6 +294,8 @@ class AdjointPopulations:
         self.ray_weight_by_target = None
         self.ray_comb_weight = None
         self.ray_neutron_energies = None
+        self.ray_detector_neutron_energies = None
+        self.ray_detector_trees = 1
         self.ray_fission_weight = None
         self.ray_photon_energies = None
         self.ray_refinement = 1
@@ -296,6 +303,11 @@ class AdjointPopulations:
             nn = len(self._probe_bin_names)
             nd = self.n_generation + 1
             self.ray_neutron_energies = group['ray_neutron_energies'][()]
+            if 'ray_detector_neutron_energies' in group:
+                self.ray_detector_neutron_energies = \
+                    group['ray_detector_neutron_energies'][()]
+                self.ray_detector_trees = int(
+                    group['ray_detector_trees'][()])
             self.ray_photon_energies = group['ray_photon_energies'][()] \
                 if 'ray_photon_energies' in group else self.probe_energies
             self.ray_refinement = int(group['ray_refinement'][()]) \

@@ -199,6 +199,27 @@ sub-elements:
 
     *Default*: none
 
+  :photoneutron_ray_detector_comb_points:
+    Number of energies of a neutron comb of the detector trees' own, built
+    as ``photoneutron_ray_comb_points`` builds the rays' comb. A ray root's
+    detector trees then start on it, at energies drawn for them, instead of
+    at the root's comb energy, with every line's factor taken on this comb.
+    The detector reading can so be resolved more finely in photoneutron
+    energy than the importance: a detector tree is one generation, an
+    importance tree ``n_generation``, so a fine comb with several detector
+    trees per root (``photoneutron_ray_detector_trees``) costs far less
+    than a fine comb for both. Requires ray probes and detector tallies.
+
+    *Default*: none (the detector trees start at their ray root's energy)
+
+  :photoneutron_ray_detector_trees:
+    Detector trees grown per ray root, each at its own energy of the
+    detector trees' comb (stratified over the comb draw), the root's weight
+    split among them. Above 1 without
+    ``photoneutron_ray_detector_comb_points``, they use the rays' comb.
+
+    *Default*: 1
+
   :photoneutron_ray_refinement:
     The rays' photon lines are the probe lines with every interval
     subdivided this many times, linearly in energy. The rays give every ray

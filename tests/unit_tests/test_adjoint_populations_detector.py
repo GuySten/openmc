@@ -337,11 +337,13 @@ def test_weight_windows_need_detector_tallies(run_in_tmpdir):
         model.run()
 
 
-def test_detector_response_signal(run_in_tmpdir):
+@pytest.mark.parametrize('generations', [1, 2])
+def test_detector_response_signal(generations, run_in_tmpdir):
     """The per-batch record of a detector tally gives back its means, and
     the steady-state signal by category, summed, estimates the analog
-    tally."""
+    tally, also with several generations per batch."""
     model, det, analog = detector_model()
+    model.settings.generations_per_batch = generations
     sp_path = model.run(**run_kwargs())
 
     with openmc.StatePoint(sp_path) as sp:
@@ -387,6 +389,31 @@ def test_photon_importance_at_lines(run_in_tmpdir):
         folded = importance.fold([e], [1.0])
         assert folded.n == pytest.approx(expected, rel=1e-9)
         assert folded.s > 0.0
+
+
+def test_restart_with_rays(run_in_tmpdir):
+    """A restarted run with ray probes, a detector comb and several
+    detector trees per ray root continues the tallies and the sums."""
+    model, det, _ = detector_model(photoneutrons=True)
+    model.settings.adjoint_populations.update({
+        'photoneutron_ray_detector_comb_points': 6,
+        'photoneutron_ray_detector_trees': 2})
+    model.settings.batches = 6
+    model.settings.statepoint = {'batches': [4, 6]}
+    model.run(threads=1, **run_kwargs())
+    shutil.move('statepoint.6.h5', 'uninterrupted.h5')
+    model.run(restart_file='statepoint.4.h5', threads=1, **run_kwargs())
+
+    results = []
+    for path in ('uninterrupted.h5', 'statepoint.6.h5'):
+        with openmc.StatePoint(path) as sp:
+            pops = sp.adjoint_populations
+            results.append((sp.get_tally(name='detector').mean,
+                            pops.detector_source,
+                            pops.detector_batch_values[det.id],
+                            pops.ray_detector_neutron_energies))
+    for before, after in zip(*results):
+        np.testing.assert_array_equal(before, after)
 
 
 def test_detector_response_bins(run_in_tmpdir):
@@ -580,6 +607,8 @@ def test_direct_share(run_in_tmpdir):
     res = response.direct_share(heavy_water, k_s, energies=energies)
     assert np.array_equal(res['energy'], energies)
     nu = pops.fission_neutrons_per_fission
+    # U235 gives about 2.4 neutrons per fission
+    assert 2.2 < nu < 2.7
     r = response.fission_reading().n
     worth = pops.photon_worth(heavy_water, energies)
     for i, E in enumerate(energies):

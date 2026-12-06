@@ -76,6 +76,10 @@ class AdjointPopulations:
     n_particles : int, optional
         Particles per generation, by which the detector signal is normalized
         like the tallies
+    generations_per_batch : int, optional
+        Generations per batch. The fission and detector source weights are
+        summed over the generations of a batch, so they are normalized by
+        the particles of the whole batch.
 
     Attributes
     ----------
@@ -200,7 +204,8 @@ class AdjointPopulations:
 
     """
 
-    def __init__(self, group, keff, n_particles=None):
+    def __init__(self, group, keff, n_particles=None,
+                 generations_per_batch=1):
         self.n_generation = int(group['n_generation'][()])
         self.n_batches = int(group['n_batches'][()])
         self.photoneutrons = bool(group['photoneutrons'][()])
@@ -340,6 +345,7 @@ class AdjointPopulations:
                 (self.n_batches, cats[3], n_origin))
             self.n_detector_histories = int(group['n_detector_histories'][()])
         self.n_particles = n_particles
+        self.generations_per_batch = int(generations_per_batch)
         self.detector_batch_values = {}
         if 'detector_tally_ids' in group:
             for tid in group['detector_tally_ids'][()]:
@@ -908,6 +914,14 @@ class AdjointPopulations:
                                e_max=e_max, name=name)
 
     @property
+    def _batch_particles(self):
+        """Particles of a whole batch, the normalization of the source
+        weights summed over its generations"""
+        if self.n_particles is None:
+            return None
+        return self.n_particles * self.generations_per_batch
+
+    @property
     def fission_neutrons_per_fission(self):
         """Fission neutrons per fission of the run, nu: the particles per
         generation over the probed fission weight (w/k sigma_f/sigma_t) of
@@ -915,7 +929,7 @@ class AdjointPopulations:
         self._check_probes()
         n_f = len(self.probe_fission_nuclides)
         fw = self.probe_fission_weight[:, :n_f].sum(axis=1).mean()
-        return self.n_particles / fw
+        return self._batch_particles / fw
 
     def _worth_batches(self, target, energies, depth, cross_sections):
         """Per-batch numerator and denominator of the photon worth: the
@@ -957,7 +971,7 @@ class AdjointPopulations:
                                                  cross_sections)
         n_f = len(self.probe_fission_nuclides)
         fws = self.probe_fission_weight[:, :n_f].sum(axis=1)
-        n = self.n_particles
+        n = self._batch_particles
         return np.array([_delta(lambda a, b, c: n / c * a / b,
                                 [num[i], den, fws])
                          for i in range(energies.size)])
@@ -1491,7 +1505,7 @@ class DetectorResponse:
             'photoneutrons' and 'total'
 
         """
-        n = self._pops.n_particles
+        n = self._pops._batch_particles
         if n is None:
             raise ValueError('The number of particles is unknown.')
         s = (self.values * self.source).sum(axis=2) / n
@@ -1579,7 +1593,7 @@ class DetectorResponse:
             ray_direct=ray_direct if rays else None)
 
     def _fission_reading_batches(self):
-        n = self._pops.n_particles
+        n = self._pops._batch_particles
         if n is None:
             raise ValueError('The number of particles is unknown.')
         s = (self.values * self.source).sum(axis=2) / n
@@ -1744,7 +1758,7 @@ class DetectorResponse:
                                           cross_sections)
         n_f = len(pops.probe_fission_nuclides)
         fws = pops.probe_fission_weight[:, :n_f].sum(axis=1)
-        n = pops.n_particles
+        n = pops._batch_particles
         m = k / (1.0 - k)
         # r per batch from the detector trees, or an independent value
         if reading is None:

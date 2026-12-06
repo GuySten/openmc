@@ -2089,7 +2089,6 @@ void run_shadow_pass()
 #endif
     if (!settings::reduce_tallies)
       norm = static_cast<double>(simulation::work_per_rank);
-    norm *= settings::gen_per_batch;
     for (auto& v : det_source)
       v /= norm;
     det_norm = norm;
@@ -2974,7 +2973,7 @@ void read_results(hid_t file_id)
           !det_comb.empty());
     if (!det_comb.empty()) {
       int nt = 0;
-      read_dataset(group, "ray_detector_trees", nt);
+      read_dataset(group, "ray_detector_trees", nt, true);
       check(read_vector("ray_detector_neutron_energies") == det_comb &&
             nt == settings::adjpop_ray_detector_trees);
     }

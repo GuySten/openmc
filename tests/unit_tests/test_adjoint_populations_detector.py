@@ -680,6 +680,31 @@ def test_direct_share(run_in_tmpdir):
     with pytest.raises(ValueError, match='k_shutdown'):
         response.direct_share(heavy_water, 1.0)
 
+    # an operating model with k != 1 taken as a bias: the shut-down k
+    # relative to it, which may exceed one by itself
+    rel = response.direct_share(heavy_water, 1.08, energies=energies,
+                                k_operating=1.2)
+    for a, b in zip(rel['share'], res['share']):
+        assert a.n == pytest.approx(b.n)
+    run = response.direct_share(heavy_water, k_s * pops.keff,
+                                energies=energies, k_operating='run')
+    for a, b in zip(run['share'], res['share']):
+        assert a.n == pytest.approx(b.n)
+    with pytest.raises(ValueError, match='subcritical'):
+        response.direct_share(heavy_water, 0.95, k_operating=0.9)
+    # the k's standard deviations reach the share: dF/F = dk / (k (1-k))
+    sk = response.direct_share(heavy_water, ufloat(k_s, 0.01),
+                               energies=energies)
+    for a, b in zip(sk['share'], res['share']):
+        assert a.n == pytest.approx(b.n)
+        extra = b.n * (1.0 - b.n) * 0.01 / (k_s * (1.0 - k_s))
+        assert a.s ** 2 == pytest.approx(b.s ** 2 + extra ** 2, rel=1e-4)
+    so = response.direct_share(heavy_water, 1.08, energies=energies,
+                               k_operating=ufloat(1.2, 0.012))
+    for a, b in zip(so['share'], res['share']):
+        extra = b.n * (1.0 - b.n) * 0.009 / (k_s * (1.0 - k_s))
+        assert a.s ** 2 == pytest.approx(b.s ** 2 + extra ** 2, rel=1e-4)
+
 
 def test_comb_check_vanishes_on_two_point_comb(run_in_tmpdir):
     """The coarse comb of a two-point comb is the comb itself, so the two

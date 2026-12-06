@@ -1824,7 +1824,7 @@ class DetectorResponse:
         return _two_comb(pops.ray_photon_energies, fine, coarse)
 
     def direct_share(self, target, k_shutdown, energies=None, reading=None,
-                     cross_sections=None):
+                     cross_sections=None, k_operating=None):
         """Direct photoneutron share of the detector reading after
         shutdown, per photon line, from this eigenvalue run of the critical
         state and the shut-down k.
@@ -1843,12 +1843,26 @@ class DetectorResponse:
         exact share of fixed-source runs, too high or too low depending on
         k_s: an estimate, not a bound.
 
+        D, I and r do not depend on this run's k, so the formula holds
+        for an operating model with k != 1 taken as it is. When the
+        operating state is critical in fact and the model's k_op != 1 is a
+        bias, give k_operating: the shut-down state's multiplication is then
+        taken relative to it, k_s / k_op in place of k_s (a bias common to
+        both models cancels). This is exact for a bias that scales the
+        fission neutrons per fission alike in both models (the eigenvalue
+        run's own normalization), and needs k_s from the same model, not a
+        measured one.
+
         Parameters
         ----------
         target, cross_sections
             As for :meth:`photon_importance`
-        k_shutdown : float
-            k of the shut-down core, k_s < 1
+        k_shutdown : float or uncertainties.UFloat
+            k of the shut-down core; its standard deviation, if given, is
+            propagated
+        k_operating : float or uncertainties.UFloat or 'run', optional
+            The model's k of the operating state, which is critical in fact
+            ('run': this run's k). None takes k_shutdown as it is.
         energies : float or Iterable of float, optional
             Photon energies [eV]; the probe lines if None
         reading : float or uncertainties.UFloat, optional
@@ -1862,10 +1876,20 @@ class DetectorResponse:
             'direct' (D), 'worth' (I), 'descendants' (F) and 'share'
 
         """
-        k = float(k_shutdown)
-        if not 0.0 < k < 1.0:
-            raise ValueError('k_shutdown must lie between 0 and 1.')
         pops = self._pops
+        if isinstance(k_operating, str):
+            if k_operating != 'run':
+                raise ValueError("k_operating must be a number or 'run'.")
+            k_operating = pops.keff
+        ks = (float(getattr(k_shutdown, 'n', k_shutdown)),
+              float(getattr(k_shutdown, 's', 0.0)))
+        ko = (1.0, 0.0) if k_operating is None else \
+            (float(getattr(k_operating, 'n', k_operating)),
+             float(getattr(k_operating, 's', 0.0)))
+        if not 0.0 < ks[0] / ko[0] < 1.0:
+            raise ValueError(
+                f'k_shutdown / k_operating = {ks[0] / ko[0]:.5f}: the '
+                'shut-down state must be subcritical.')
         if energies is None:
             energies = pops.probe_energies
         energies, d = _detector_direct_batches(self, target, energies,
@@ -1875,7 +1899,6 @@ class DetectorResponse:
         n_f = len(pops.probe_fission_nuclides)
         fws = pops.probe_fission_weight[:, :n_f].sum(axis=1)
         n = pops._batch_particles
-        m = k / (1.0 - k)
         # r per batch from the detector trees, or an independent value
         if reading is None:
             r_cols, extra = [self._fission_reading_batches()], ()
@@ -1883,17 +1906,19 @@ class DetectorResponse:
             rv = getattr(reading, 'n', reading)
             rs = getattr(reading, 's', 0.0)
             r_cols, extra = [], ((float(rv), float(rs)),)
+        extra += (ks, ko)
 
         # D, I and r from the batch means of the direct response, the
         # worth's numerator and denominator, the fission weight and r
-        def D(a, b, c, e, r):
+        def D(a, b, c, e, r, k_s, k_o):
             return a
 
-        def I(a, b, c, e, r):
+        def I(a, b, c, e, r, k_s, k_o):
             return n / e * b / c
 
         def F(*v):
-            return I(*v) * v[4] * m
+            k = v[5] / v[6]
+            return I(*v) * v[4] * k / (1.0 - k)
 
         def S(*v):
             return D(*v) / (D(*v) + F(*v))

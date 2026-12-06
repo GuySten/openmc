@@ -187,6 +187,18 @@ def test_ray_trees_match_probe_trees(detector_comb, run_in_tmpdir):
         det_comb = pops.ray_detector_neutron_energies
         n_trees = pops.ray_detector_trees
 
+    # The leave-one-out comb checks: one entry per interior comb energy
+    # with trees, a finite deviation and sigma
+    with openmc.StatePoint(sp_path) as sp:
+        pops = sp.adjoint_populations
+        response = pops.detector_response(sp.get_tally(name='detector'))
+        checks = [pops.comb_check(), response.comb_check()]
+    for check, grid in zip(checks, (comb, det_comb if det_comb is not None
+                                    else comb)):
+        assert set(check['energy']) <= set(grid[1:-1])
+        assert len(check['energy']) > 0
+        assert all(np.isfinite(d.n) and d.s > 0 for d in check['deviation'])
+
     points = detector_comb.get('photoneutron_ray_detector_comb_points')
     assert n_trees == detector_comb.get('photoneutron_ray_detector_trees', 1)
     if points:
@@ -482,7 +494,10 @@ def test_photon_importance_by_target(run_in_tmpdir):
     assert pops.probe_targets == ['H2', 'other']
     K, KR, T = len(pops.probe_energies), len(pops.ray_photon_energies), 2
     assert off_ray - off_probe == K * T * 3
-    assert n_cat - off_ray == KR * T
+    M = len(pops.ray_neutron_energies)
+    off_comb = pops.detector_comb_offset
+    assert off_comb - off_ray == KR * T
+    assert n_cat - off_comb == M
 
     by_target = response.photon_importance({'H2': heavy_water})
     single = response.photon_importance(heavy_water)
@@ -509,7 +524,10 @@ def test_probe_reactions_grow_detector_trees(run_in_tmpdir):
         off_pn, off_probe, off_ray, n_cat = pops.detector_categories
     K, KR = len(pops.probe_energies), len(pops.ray_photon_energies)
     assert off_ray - off_probe == 2 * K * 3
-    assert n_cat - off_ray == 2 * KR
+    M = len(pops.ray_neutron_energies)
+    off_comb = pops.detector_comb_offset
+    assert off_comb - off_ray == 2 * KR
+    assert n_cat - off_comb == 2 * M
 
     # Every line of a bin is emitted with the bin's weight: the fission
     # bin's with its fission weight, the reaction's with its reaction weight
@@ -586,3 +604,22 @@ def test_direct_share(run_in_tmpdir):
         2.0 * res['descendants'][0].n)
     with pytest.raises(ValueError, match='k_shutdown'):
         response.direct_share(heavy_water, 1.0)
+
+
+def test_leave_one_out_is_exact_for_linear_lethargy():
+    """A value linear in lethargy is predicted exactly by its neighbours;
+    one with a kink at an energy is not, there alone."""
+    from openmc.adjoint_populations import _leave_one_out
+    rng = np.random.default_rng(1)
+    E = np.geomspace(1.0e3, 1.0e7, 6)
+    den = rng.uniform(1.0, 2.0, (20, E.size))
+    line = 2.0 + 0.1 * np.log(E)
+    check = _leave_one_out(E, den * line, den)
+    np.testing.assert_allclose(check['energy'], E[1:-1])
+    assert all(abs(d.n) < 1e-12 for d in check['deviation'])
+
+    kinked = line.copy()
+    kinked[3] *= 0.8
+    dev = _leave_one_out(E, den * kinked, den)['deviation']
+    assert dev[2].n == pytest.approx(1.0 / 0.8 - 1.0, rel=1e-9)
+    assert abs(dev[0].n) < 1e-12

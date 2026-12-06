@@ -186,6 +186,10 @@ class AdjointPopulations:
         The first category of the driver photoneutrons, the probes and the
         rays, and the number of categories. Categories 0 and 1 to 8 are
         prompt fission neutrons and the delayed groups.
+    detector_comb_offset : int or None
+        The first of the ray trees' comb-energy categories (one per probe bin
+        and energy of the comb the detector trees start on), which run to the
+        last category
     n_detector_histories : int
         Histories transported in detector trees
     detector_batch_values : dict of int to numpy.ndarray
@@ -323,11 +327,15 @@ class AdjointPopulations:
 
         self.detector_source = None
         self.detector_categories = None
+        self.detector_comb_offset = None
         self.n_detector_histories = 0
         if 'detector_source' in group:
             cats = tuple(int(c) for c in group['detector_categories'][()])
             n_origin = int(group['detector_n_origin_bins'][()])
             self.detector_categories = cats
+            self.detector_comb_offset = \
+                int(group['detector_comb_offset'][()]) \
+                if 'detector_comb_offset' in group else cats[3]
             self.detector_source = group['detector_source'][()].reshape(
                 (self.n_batches, cats[3], n_origin))
             self.n_detector_histories = int(group['n_detector_histories'][()])
@@ -743,6 +751,36 @@ class AdjointPopulations:
                 continue
             out.append(_double_ratio(c[:, m, d], c[:, m, 0], w[:, d], w[:, 0]))
         return out
+
+    def comb_check(self, nuclide=None, depth=None):
+        """Leave-one-out check of the rays' neutron comb for the importance:
+        at each interior comb energy, the importance a photoneutron started
+        there has (:meth:`ray_comb_importance`), predicted by linear
+        interpolation in lethargy from the two neighbouring comb energies,
+        over its own value. A deviation well outside its sigma means the
+        importance is not linear on the scale of two comb intervals. The
+        interpolation the rays make spans one interval, so its error is
+        roughly a quarter of the deviation where the importance is smooth.
+
+        Returns
+        -------
+        dict
+            'energy' (interior comb energies [eV]), 'deviation' (predicted
+            over measured minus one, uncertainties.UFloat) and 'z'
+            (deviation over its sigma)
+        """
+        if self.ray_comb_weight is None:
+            raise ValueError('The calculation did not use ray probes.')
+        d = self._depth(depth)
+        if nuclide is None:
+            n_f = len(self.probe_fission_nuclides)
+            c = self.ray_comb_weight[:, :n_f].sum(axis=1)
+        else:
+            c = self.ray_comb_weight[:, self._probe_bin(nuclide)]
+        # The fission neutrons' importance is common to every comb energy
+        # and cancels in the ratio
+        return _leave_one_out(self.ray_neutron_energies, c[:, :, d],
+                              c[:, :, 0])
 
     def probe_relative_error(self, nuclide=None, depth=None, floor=0.1):
         """Standard deviation of each line's importance (direct plus
@@ -1366,6 +1404,7 @@ class DetectorResponse:
         off_pn, off_probe, off_ray, n_cat = populations.detector_categories
         self._off_pn, self._off_probe, self._off_ray = off_pn, off_probe, off_ray
         self._n_cat = n_cat
+        self._off_comb = populations.detector_comb_offset
 
     @property
     def n_batches(self):
@@ -1510,10 +1549,10 @@ class DetectorResponse:
         # [batch, line, target, label] and [batch, ray line, target]
         probe = v[:, self._off_probe:self._off_ray].reshape(
             self.n_batches, -1, K, T, 3)[:, j]
-        rays = self._n_cat > self._off_ray
+        rays = self._off_comb > self._off_ray
         if rays:
             KR = len(pops.ray_photon_energies)
-            ray = v[:, self._off_ray:].reshape(
+            ray = v[:, self._off_ray:self._off_comb].reshape(
                 self.n_batches, -1, KR, T)[:, j]
         ones = np.ones(self.n_batches)
         name = pops._probe_bin_names[j]
@@ -1582,6 +1621,45 @@ class DetectorResponse:
                                                cross_sections)
         return np.array([_delta(lambda a: a, [d[i]])
                          for i in range(energies.size)])
+
+    def comb_check(self, nuclide=None):
+        """Leave-one-out check of the neutron comb the ray roots' detector
+        trees start on (the rays' comb, or the detector trees' own): at each
+        interior comb energy, the reading per unit weight of the trees
+        started there, predicted by linear interpolation in lethargy from
+        the two neighbouring comb energies, over its own value. A deviation
+        well outside its sigma means the reading is not linear on the scale
+        of two comb intervals; the interpolation the rays make spans one, so
+        its error is roughly a quarter of the deviation where the reading is
+        smooth. Pooled over the origins and over the fissioning-nuclide bins
+        if none is named.
+
+        Returns
+        -------
+        dict
+            'energy' (interior comb energies [eV]), 'deviation' (predicted
+            over measured minus one, uncertainties.UFloat) and 'z'
+            (deviation over its sigma)
+        """
+        pops = self._pops
+        if self._off_comb >= self._n_cat:
+            raise ValueError('The calculation did not use ray probes.')
+        E = pops.ray_detector_neutron_energies
+        if E is None:
+            E = pops.ray_neutron_energies
+        M = len(E)
+        if nuclide is None:
+            bins = range(len(pops.probe_fission_nuclides))
+        else:
+            bins = [pops._probe_bin(nuclide)]
+        num = np.zeros((self.n_batches, M))
+        den = np.zeros((self.n_batches, M))
+        for j in bins:
+            c = slice(self._off_comb + j * M, self._off_comb + (j + 1) * M)
+            s = self.source[:, c, :]
+            num += (self.values[:, c, :] * s).sum(axis=2)
+            den += s.sum(axis=2)
+        return _leave_one_out(E, num, den)
 
     def direct_share(self, target, k_shutdown, energies=None, reading=None,
                      cross_sections=None):
@@ -1687,6 +1765,33 @@ def _detector_direct_batches(resp, target, energies, cross_sections):
             for i, E in enumerate(energies):
                 out[i] += w[j, o] * P.fold_batches([E], [1.0])
     return energies, out
+
+
+def _leave_one_out(energies, num, den):
+    """Leave-one-out check of linear interpolation in lethargy over a comb:
+    each interior energy's value (mean num / mean den over the batches,
+    [batch, energy]) predicted from its two neighbours, over the value
+    itself, minus one, with a delta-method sigma. Energies whose value or
+    neighbours' have no weight are skipped."""
+    E = np.asarray(energies, float)
+    x = np.log(E)
+    ok = np.asarray(den, float).any(axis=0) & np.asarray(num, float).any(axis=0)
+    energy, dev = [], []
+    for m in range(1, E.size - 1):
+        if not (ok[m - 1] and ok[m] and ok[m + 1]):
+            continue
+        t = (x[m] - x[m - 1]) / (x[m + 1] - x[m - 1])
+
+        def f(a, b, c, d, e, g, t=t):
+            return ((1.0 - t) * a / b + t * e / g) / (c / d) - 1.0
+
+        cols = [num[:, m - 1], den[:, m - 1], num[:, m], den[:, m],
+                num[:, m + 1], den[:, m + 1]]
+        energy.append(E[m])
+        dev.append(_delta(f, cols))
+    dev = np.array(dev)
+    z = np.array([d.n / d.s if d.s > 0 else np.nan for d in dev])
+    return {'energy': np.array(energy), 'deviation': dev, 'z': z}
 
 
 def _delta(fn, columns, extra=()):

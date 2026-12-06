@@ -137,6 +137,11 @@ int n_comb()
 {
   return static_cast<int>(ray_comb.size());
 }
+//! Energies of the comb the detector trees of ray roots start on
+int n_det_comb()
+{
+  return det_comb.empty() ? n_comb() : static_cast<int>(det_comb.size());
+}
 bool rays_on()
 {
   return probes_on() && n_comb() > 1;
@@ -272,6 +277,7 @@ int det_off_pn {0};        // first driver-photoneutron category
 int det_n_pn {0};          // driver-photoneutron categories
 int det_off_probe {0};     // first probe category
 int det_off_ray {0};       // first ray category
+int det_off_comb {0};      // first ray comb-energy category
 int n_det_cat {0};         // categories
 // This generation's source weight per category and origin bin, over the
 // whole run, divided by the tallies' normalization: a score is divided by it
@@ -293,6 +299,7 @@ struct DetectorTree {
   int cat {-1};
   int origin_bin {0};
   const vector<double>* factor {nullptr};
+  int comb_cat {-1}; //!< a ray tree's comb-energy category, -1 if none
 };
 vector<DetectorTree> thread_det;
 // The fission event of the probe photon being transported on each thread
@@ -549,6 +556,7 @@ struct DetectorRoot {
   int origin_bin;
   vector<double> factor;
   double ww_scale {0.0}; //!< weight-window scale, 0 without weight windows
+  int comb_cat {-1};     //!< a ray tree's comb-energy category, -1 if none
 };
 
 //! Grow a root's detector tree: one generation, in which fission is
@@ -560,6 +568,7 @@ void run_detector_tree(const DetectorRoot& d)
   state.cat = d.cat;
   state.origin_bin = d.origin_bin;
   state.factor = d.factor.empty() ? nullptr : &d.factor;
+  state.comb_cat = d.comb_cat;
   const int64_t n =
     grow_tree(d.root, d.w, combine_ids({d.root.seed_id, 909}), d.ww_scale);
   state = DetectorTree {};
@@ -707,6 +716,7 @@ struct RayRoot {
   vector<Root> det_root;
   vector<vector<double>> det_factor;
   vector<double> det_wratio; //!< detector tree's weight over the ray root's
+  vector<int> det_comb_index; //!< each detector tree's detector-comb energy
 };
 
 //! One straight segment of a ray: material, length, start and direction
@@ -1191,6 +1201,7 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
   out.det_root.clear();
   out.det_factor.clear();
   out.det_wratio.clear();
+  out.det_comb_index.clear();
   if (Md > 0) {
     vector<double> qd(Md, 0.0);
     for (int k = 0; k < K; ++k) {
@@ -1240,6 +1251,7 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
       out.det_root.push_back(rd);
       out.det_factor.push_back(std::move(fac));
       out.det_wratio.push_back(Rd / R);
+      out.det_comb_index.push_back(jd);
     }
   }
   return true;
@@ -1615,8 +1627,12 @@ void init()
   det_off_pn = N_TAG;
   det_off_probe = det_off_pn + det_n_pn;
   det_off_ray = det_off_probe + n_probe_bins();
-  n_det_cat =
+  // After the ray lines, one category per probe bin and energy of the comb
+  // the detector trees start on: each ray tree's reading per unit weight
+  // there, for checking the comb's interpolation
+  det_off_comb =
     det_off_ray + (rays_on() ? n_pbins() * n_ray_lines() * n_targets() : 0);
+  n_det_cat = det_off_comb + (rays_on() ? n_pbins() * n_det_comb() : 0);
   for (auto& f : model::tally_filters)
     if (auto* g = dynamic_cast<AdjointRootFilter*>(f.get()))
       g->set_n_bins(n_det_cat * n_det_mesh);
@@ -2020,6 +2036,7 @@ void run_shadow_pass()
   // every fission site, fission event and photoneutron of the generation,
   // not just the roots that survive, so that it is known before any tree
   // grows and every tree's score can be divided by its bin's
+  double det_norm = 1.0;
   if (detectors_on()) {
     const int nm = n_det_mesh;
     vector<double> s(det_source.size(), 0.0);
@@ -2081,6 +2098,7 @@ void run_shadow_pass()
     norm *= settings::gen_per_batch;
     for (auto& v : det_source)
       v /= norm;
+    det_norm = norm;
   }
 
   // The surviving roots of all three populations
@@ -2121,10 +2139,10 @@ void run_shadow_pass()
   // with the same weight
   vector<DetectorRoot> det_roots;
   auto add_detector_root = [&](const Root& r, double w, int cat,
-                             const vector<double>& factor) {
+                             const vector<double>& factor, int comb_cat = -1) {
     const int b = origin_bin(r.origin);
     if (cat >= 0 && b >= 0)
-      det_roots.push_back({r, w, cat, b, factor, 0.0});
+      det_roots.push_back({r, w, cat, b, factor, 0.0, comb_cat});
   };
   if (detectors_on())
     for (const auto& rw : roots)
@@ -2315,14 +2333,16 @@ void run_shadow_pass()
     if (detectors_on())
       for (const auto& g : grow) {
         const auto& rr = rroots[g.first];
+        const int c0 = det_off_comb + rr.nbin * n_det_comb();
         if (det_comb.empty()) {
-          add_detector_root(
-            rr.root, g.second, detector_category(rr.root), rr.factor);
+          add_detector_root(rr.root, g.second, detector_category(rr.root),
+            rr.factor, c0 + rr.root.ebin % n_comb());
           continue;
         }
         for (size_t i = 0; i < rr.det_root.size(); ++i)
           add_detector_root(rr.det_root[i], g.second * rr.det_wratio[i],
-            detector_category(rr.det_root[i]), rr.det_factor[i]);
+            detector_category(rr.det_root[i]), rr.det_factor[i],
+            c0 + rr.det_comb_index[i]);
       }
     const auto n_grow = static_cast<int64_t>(grow.size());
 #pragma omp parallel for schedule(static)
@@ -2363,6 +2383,26 @@ void run_shadow_pass()
         if (centre[i] > 0.0)
           d.ww_scale = sum[d.cat] / count[d.cat];
       }
+    }
+
+    // The comb-energy categories' source: the weight of the trees that start
+    // there, known only now that they are drawn
+    if (rays_on()) {
+      const int nm = n_det_mesh;
+      const size_t i0 = static_cast<size_t>(det_off_comb) * nm;
+      vector<double> sc(det_source.size() - i0, 0.0);
+      for (const auto& d : det_roots)
+        if (d.comb_cat >= 0)
+          sc[static_cast<size_t>(d.comb_cat) * nm + d.origin_bin - i0] += d.w;
+      for (size_t i = 0; i < sc.size(); ++i)
+        batch_ds[i0 + i] += sc[i];
+#ifdef OPENMC_MPI
+      if (settings::reduce_tallies && mpi::n_procs > 1)
+        MPI_Allreduce(MPI_IN_PLACE, sc.data(), static_cast<int>(sc.size()),
+          MPI_DOUBLE, MPI_SUM, mpi::intracomm);
+#endif
+      for (size_t i = 0; i < sc.size(); ++i)
+        det_source[i0 + i] = sc[i] / det_norm;
     }
 
     auto saved_grid = model::time_grid;
@@ -2759,6 +2799,7 @@ void write_results(hid_t file_id)
     // the number of categories
     vector<int> cats {det_off_pn, det_off_probe, det_off_ray, n_det_cat};
     write_dataset(group, "detector_categories", cats);
+    write_dataset(group, "detector_comb_offset", det_off_comb);
     write_dataset(group, "n_detector_histories", n_detector_histories);
     // [batch][filter bin][nuclide][score] of each detector tally
     if (settings::reduce_tallies) {
@@ -2973,10 +3014,13 @@ void detector_bins(FilterMatch& match)
     }
   };
   if (d.factor) {
-    // A ray tree is every ray line's, each with its factor
+    // A ray tree is every ray line's, each with its factor, and its comb
+    // energy's
     for (int k = 0; k < static_cast<int>(d.factor->size()); ++k)
       if ((*d.factor)[k] != 0.0)
         add(d.cat + k, (*d.factor)[k]);
+    if (d.comb_cat >= 0)
+      add(d.comb_cat, 1.0);
   } else {
     add(d.cat, 1.0);
   }
@@ -3002,12 +3046,16 @@ std::string detector_bin_label(int bin)
     const int line = (kt / T) % std::max(n_lines(), 1);
     label = fmt::format("probe bin {} line {} target {} label {}",
       (kt / T) / std::max(n_lines(), 1), line, kt % T, i % N_PROBE_LABEL);
-  } else {
+  } else if (cat < det_off_comb) {
     const int i = cat - det_off_ray;
     const int T = n_targets();
     label = fmt::format("ray bin {} line {} target {}",
       (i / T) / std::max(n_ray_lines(), 1),
       (i / T) % std::max(n_ray_lines(), 1), i % T);
+  } else {
+    const int i = cat - det_off_comb;
+    const int M = std::max(n_det_comb(), 1);
+    label = fmt::format("ray bin {} comb energy {}", i / M, i % M);
   }
   if (det_mesh != C_NONE)
     label += ", origin " + model::meshes[det_mesh]->bin_label(b);

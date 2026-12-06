@@ -623,3 +623,38 @@ def test_leave_one_out_is_exact_for_linear_lethargy():
     dev = _leave_one_out(E, den * kinked, den)['deviation']
     assert dev[2].n == pytest.approx(1.0 / 0.8 - 1.0, rel=1e-9)
     assert abs(dev[0].n) < 1e-12
+
+
+def test_comb_reading_by_mesh_bin(run_in_tmpdir):
+    """With a mesh on the detector tally, the ray trees' comb readings of
+    the mesh elements add up to the whole detector's, and every element
+    with a reading can be comb-checked on its own."""
+    model, det, _ = detector_model(photoneutrons=True)
+    mesh = openmc.RegularMesh()
+    mesh.lower_left = (-16.0, -16.0, -16.0)
+    mesh.upper_right = (16.0, 16.0, 16.0)
+    mesh.dimension = (2, 1, 1)
+    det.filters = [openmc.MeshFilter(mesh)] + det.filters
+    sp_path = model.run(**run_kwargs())
+
+    with openmc.StatePoint(sp_path) as sp:
+        pops = sp.adjoint_populations
+        tally = sp.get_tally(name='detector')
+        whole = pops.detector_response(tally).comb_reading()
+        parts = [pops.detector_response(
+            tally, bins={openmc.MeshFilter: i}).comb_reading()
+            for i in range(2)]
+        checks = [pops.detector_response(
+            tally, bins={openmc.MeshFilter: i}).comb_check()
+            for i in range(2)]
+
+    total = np.array([w.n for w in whole['reading']])
+    summed = sum(np.array([r.n for r in p['reading']]) for p in parts)
+    ok = np.isfinite(total)
+    assert ok.any()
+    np.testing.assert_allclose(summed[ok], total[ok], rtol=1e-9)
+    for p in parts:
+        assert all(r.n > 0.0 for r in p['reading'][ok])
+    for check in checks:
+        assert len(check['energy']) > 0
+        assert all(np.isfinite(d.n) for d in check['deviation'])

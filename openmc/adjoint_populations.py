@@ -187,8 +187,8 @@ class AdjointPopulations:
         rays, and the number of categories. Categories 0 and 1 to 8 are
         prompt fission neutrons and the delayed groups.
     detector_comb_offset : int or None
-        The first of the ray trees' comb-energy categories (one per probe bin
-        and energy of the comb the detector trees start on), which run to the
+        The first of the comb check's categories (one per probe bin and
+        energy of the comb the detector trees start on), which run to the
         last category
     n_detector_histories : int
         Histories transported in detector trees
@@ -1622,25 +1622,9 @@ class DetectorResponse:
         return np.array([_delta(lambda a: a, [d[i]])
                          for i in range(energies.size)])
 
-    def comb_check(self, nuclide=None):
-        """Leave-one-out check of the neutron comb the ray roots' detector
-        trees start on (the rays' comb, or the detector trees' own): at each
-        interior comb energy, the reading per unit weight of the trees
-        started there, predicted by linear interpolation in lethargy from
-        the two neighbouring comb energies, over its own value. A deviation
-        well outside its sigma means the reading is not linear on the scale
-        of two comb intervals; the interpolation the rays make spans one, so
-        its error is roughly a quarter of the deviation where the reading is
-        smooth. Pooled over the origins and over the fissioning-nuclide bins
-        if none is named.
-
-        Returns
-        -------
-        dict
-            'energy' (interior comb energies [eV]), 'deviation' (predicted
-            over measured minus one, uncertainties.UFloat) and 'z'
-            (deviation over its sigma)
-        """
+    def _comb_batches(self, nuclide):
+        """Comb energies, and per batch the ray trees' summed reading and
+        source weight at each, pooled over origins and nuclide bins."""
         pops = self._pops
         if self._off_comb >= self._n_cat:
             raise ValueError('The calculation did not use ray probes.')
@@ -1659,7 +1643,55 @@ class DetectorResponse:
             s = self.source[:, c, :]
             num += (self.values[:, c, :] * s).sum(axis=2)
             den += s.sum(axis=2)
-        return _leave_one_out(E, num, den)
+        return np.asarray(E), num, den
+
+    def comb_reading(self, nuclide=None):
+        """Reading per unit weight of a detector tree started at each energy
+        of the comb the detector trees start on (the rays' comb, or the
+        detector trees' own), from the comb check's trees: every ray root
+        grows as many as its detector trees, at comb energies drawn
+        uniformly whatever its lines, so that every comb energy averages
+        over the same roots. Pooled over the origins and over the
+        fissioning-nuclide bins if none is named. With bins
+        selected (:meth:`AdjointPopulations.detector_response`), the
+        reading in those bins: the bins' readings add up to the whole
+        detector's.
+
+        Returns
+        -------
+        dict
+            'energy' (comb energies [eV]) and 'reading'
+            (uncertainties.UFloat, NaN where no tree started)
+        """
+        E, num, den = self._comb_batches(nuclide)
+        reading = np.array([
+            _ratio(num[:, m], den[:, m]) if den[:, m].any()
+            else ufloat(np.nan, np.nan) for m in range(E.size)])
+        return {'energy': E, 'reading': reading}
+
+    def comb_check(self, nuclide=None):
+        """Leave-one-out check of the neutron comb the ray roots' detector
+        trees start on (the rays' comb, or the detector trees' own): at each
+        interior comb energy, the reading per unit weight of the comb
+        check's trees started there (:meth:`comb_reading`), predicted by
+        linear interpolation in lethargy from the two neighbouring comb
+        energies, over its own value. A deviation well outside its sigma means the
+        reading is not linear on the scale of two comb intervals; the
+        interpolation the rays make spans one, so its error is roughly a
+        quarter of the deviation where the reading is smooth. With bins
+        selected (:meth:`AdjointPopulations.detector_response`), the check
+        is of the reading in those bins, e.g. one mesh element: the
+        reading's energy dependence, and so the comb it needs, can vary by
+        location.
+
+        Returns
+        -------
+        dict
+            'energy' (interior comb energies [eV]), 'deviation' (predicted
+            over measured minus one, uncertainties.UFloat) and 'z'
+            (deviation over its sigma)
+        """
+        return _leave_one_out(*self._comb_batches(nuclide))
 
     def direct_share(self, target, k_shutdown, energies=None, reading=None,
                      cross_sections=None):

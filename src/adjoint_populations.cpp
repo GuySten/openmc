@@ -299,7 +299,6 @@ struct DetectorTree {
   int cat {-1};
   int origin_bin {0};
   const vector<double>* factor {nullptr};
-  int comb_cat {-1}; //!< a ray tree's comb-energy category, -1 if none
 };
 vector<DetectorTree> thread_det;
 // The fission event of the probe photon being transported on each thread
@@ -556,7 +555,6 @@ struct DetectorRoot {
   int origin_bin;
   vector<double> factor;
   double ww_scale {0.0}; //!< weight-window scale, 0 without weight windows
-  int comb_cat {-1};     //!< a ray tree's comb-energy category, -1 if none
 };
 
 //! Grow a root's detector tree: one generation, in which fission is
@@ -568,7 +566,6 @@ void run_detector_tree(const DetectorRoot& d)
   state.cat = d.cat;
   state.origin_bin = d.origin_bin;
   state.factor = d.factor.empty() ? nullptr : &d.factor;
-  state.comb_cat = d.comb_cat;
   const int64_t n =
     grow_tree(d.root, d.w, combine_ids({d.root.seed_id, 909}), d.ww_scale);
   state = DetectorTree {};
@@ -716,7 +713,6 @@ struct RayRoot {
   vector<Root> det_root;
   vector<vector<double>> det_factor;
   vector<double> det_wratio; //!< detector tree's weight over the ray root's
-  vector<int> det_comb_index; //!< each detector tree's detector-comb energy
 };
 
 //! One straight segment of a ray: material, length, start and direction
@@ -1201,7 +1197,6 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
   out.det_root.clear();
   out.det_factor.clear();
   out.det_wratio.clear();
-  out.det_comb_index.clear();
   if (Md > 0) {
     vector<double> qd(Md, 0.0);
     for (int k = 0; k < K; ++k) {
@@ -1251,7 +1246,6 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
       out.det_root.push_back(rd);
       out.det_factor.push_back(std::move(fac));
       out.det_wratio.push_back(Rd / R);
-      out.det_comb_index.push_back(jd);
     }
   }
   return true;
@@ -1628,8 +1622,8 @@ void init()
   det_off_probe = det_off_pn + det_n_pn;
   det_off_ray = det_off_probe + n_probe_bins();
   // After the ray lines, one category per probe bin and energy of the comb
-  // the detector trees start on: each ray tree's reading per unit weight
-  // there, for checking the comb's interpolation
+  // the detector trees start on: the reading per unit weight of the comb
+  // check's trees started there, for checking the comb's interpolation
   det_off_comb =
     det_off_ray + (rays_on() ? n_pbins() * n_ray_lines() * n_targets() : 0);
   n_det_cat = det_off_comb + (rays_on() ? n_pbins() * n_det_comb() : 0);
@@ -2139,10 +2133,10 @@ void run_shadow_pass()
   // with the same weight
   vector<DetectorRoot> det_roots;
   auto add_detector_root = [&](const Root& r, double w, int cat,
-                             const vector<double>& factor, int comb_cat = -1) {
+                             const vector<double>& factor) {
     const int b = origin_bin(r.origin);
     if (cat >= 0 && b >= 0)
-      det_roots.push_back({r, w, cat, b, factor, 0.0, comb_cat});
+      det_roots.push_back({r, w, cat, b, factor, 0.0});
   };
   if (detectors_on())
     for (const auto& rw : roots)
@@ -2333,16 +2327,34 @@ void run_shadow_pass()
     if (detectors_on())
       for (const auto& g : grow) {
         const auto& rr = rroots[g.first];
-        const int c0 = det_off_comb + rr.nbin * n_det_comb();
         if (det_comb.empty()) {
-          add_detector_root(rr.root, g.second, detector_category(rr.root),
-            rr.factor, c0 + rr.root.ebin % n_comb());
-          continue;
+          add_detector_root(
+            rr.root, g.second, detector_category(rr.root), rr.factor);
+        } else {
+          for (size_t i = 0; i < rr.det_root.size(); ++i)
+            add_detector_root(rr.det_root[i], g.second * rr.det_wratio[i],
+              detector_category(rr.det_root[i]), rr.det_factor[i]);
         }
-        for (size_t i = 0; i < rr.det_root.size(); ++i)
-          add_detector_root(rr.det_root[i], g.second * rr.det_wratio[i],
-            detector_category(rr.det_root[i]), rr.det_factor[i],
-            c0 + rr.det_comb_index[i]);
+        // The comb check's trees, as many as the root's detector trees:
+        // at comb energies drawn uniformly (stratified), whatever the
+        // root's lines, so that every comb energy's reading averages over
+        // the same roots and differs from its neighbours' only by the
+        // energy. They score only their comb energy's category.
+        const vector<double>& comb = det_comb.empty() ? ray_comb : det_comb;
+        const int Mc = static_cast<int>(comb.size());
+        const int nc =
+          det_comb.empty() ? 1 : settings::adjpop_ray_detector_trees;
+        uint64_t s =
+          init_seed(combine_ids({rr.root.seed_id, 608}), STREAM_TRACKING);
+        const double u0 = prn(&s);
+        for (int i = 0; i < nc; ++i) {
+          const int j = std::min(static_cast<int>((u0 + i) / nc * Mc), Mc - 1);
+          Root rc = rr.root;
+          rc.E = comb[j];
+          rc.seed_id = combine_ids({rr.root.seed_id, 609, i});
+          add_detector_root(
+            rc, g.second / nc, det_off_comb + rr.nbin * Mc + j, {});
+        }
       }
     const auto n_grow = static_cast<int64_t>(grow.size());
 #pragma omp parallel for schedule(static)
@@ -2392,8 +2404,8 @@ void run_shadow_pass()
       const size_t i0 = static_cast<size_t>(det_off_comb) * nm;
       vector<double> sc(det_source.size() - i0, 0.0);
       for (const auto& d : det_roots)
-        if (d.comb_cat >= 0)
-          sc[static_cast<size_t>(d.comb_cat) * nm + d.origin_bin - i0] += d.w;
+        if (d.cat >= det_off_comb)
+          sc[static_cast<size_t>(d.cat) * nm + d.origin_bin - i0] += d.w;
       for (size_t i = 0; i < sc.size(); ++i)
         batch_ds[i0 + i] += sc[i];
 #ifdef OPENMC_MPI
@@ -3014,13 +3026,10 @@ void detector_bins(FilterMatch& match)
     }
   };
   if (d.factor) {
-    // A ray tree is every ray line's, each with its factor, and its comb
-    // energy's
+    // A ray tree is every ray line's, each with its factor
     for (int k = 0; k < static_cast<int>(d.factor->size()); ++k)
       if ((*d.factor)[k] != 0.0)
         add(d.cat + k, (*d.factor)[k]);
-    if (d.comb_cat >= 0)
-      add(d.comb_cat, 1.0);
   } else {
     add(d.cat, 1.0);
   }

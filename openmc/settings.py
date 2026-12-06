@@ -232,13 +232,6 @@ class Settings:
             comb). More trees on a fine comb bring the reading's noise back
             down cheaply: a detector tree is one generation, an importance
             tree ``n_generation``.
-        :photoneutron_ray_correction_fraction: Fraction of the ray roots
-            that carry the comb's correction (float in (0, 1]). For each,
-            one photoneutron is drawn from the ray and three detector trees
-            start on one random stream: at its exact energy and at the two
-            comb energies around it. Their difference removes the bias of
-            interpolating the detector reading between comb energies.
-            Default: no correction.
         :photoneutron_ray_refinement: The rays' photon lines are the probe
             lines with each interval subdivided this many times, linearly in
             energy (int, default 1). The rays give the uncollided part
@@ -1350,7 +1343,6 @@ class Settings:
                             'photoneutron_ray_comb_points',
                             'photoneutron_ray_detector_comb_points',
                             'photoneutron_ray_detector_trees',
-                            'photoneutron_ray_correction_fraction',
                             'photoneutron_ray_refinement',
                             'photoneutron_ray_probe_check',
                             'detector_tallies'))
@@ -1395,11 +1387,6 @@ class Settings:
                               value, Real)
                 cv.check_greater_than('adjoint populations '
                                       'photoneutron_ray_fraction', value, 0.0)
-            elif key == 'photoneutron_ray_correction_fraction':
-                cv.check_type(f'adjoint populations {key}', value, Real)
-                cv.check_greater_than(f'adjoint populations {key}', value, 0.0)
-                cv.check_less_than(f'adjoint populations {key}', value, 1.0,
-                                   equality=True)
             elif key == 'photoneutron_probe_fraction':
                 cv.check_type('adjoint populations '
                               'photoneutron_probe_fraction', value, Real)
@@ -2925,7 +2912,6 @@ class Settings:
                         'photoneutron_ray_root_fraction',
                         'photoneutron_probe_trigger',
                         'photoneutron_probe_trigger_floor',
-                        'photoneutron_ray_correction_fraction',
                         'branchless_split'):
                 text = get_text(elem, key)
                 if text is not None:

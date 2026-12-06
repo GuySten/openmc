@@ -170,9 +170,6 @@ class AdjointPopulations:
         their ray root's energy)
     ray_detector_trees : int
         Detector trees per ray root
-    ray_correction_fraction : float
-        Fraction of the ray roots that carry the comb's correction of the
-        detector reading (0: none)
     ray_fission_weight : numpy.ndarray or None
         Fission weight of the events the rays were cast from, [batch,
         nuclide bin]
@@ -308,7 +305,6 @@ class AdjointPopulations:
         self.ray_neutron_energies = None
         self.ray_detector_neutron_energies = None
         self.ray_detector_trees = 1
-        self.ray_correction_fraction = 0.0
         self.ray_fission_weight = None
         self.ray_photon_energies = None
         self.ray_refinement = 1
@@ -321,9 +317,6 @@ class AdjointPopulations:
                     group['ray_detector_neutron_energies'][()]
                 self.ray_detector_trees = int(
                     group['ray_detector_trees'][()])
-            if 'ray_correction_fraction' in group:
-                self.ray_correction_fraction = float(
-                    group['ray_correction_fraction'][()])
             self.ray_photon_energies = group['ray_photon_energies'][()] \
                 if 'ray_photon_energies' in group else self.probe_energies
             self.ray_refinement = int(group['ray_refinement'][()]) \

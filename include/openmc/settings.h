@@ -198,7 +198,6 @@ extern int adjpop_ray_comb_points;
 //! comb) and number of detector trees per ray root on it
 extern int adjpop_ray_detector_comb_points;
 extern int adjpop_ray_detector_trees;
-extern double adjpop_ray_correction_fraction;
 //! The rays' photon lines: the probe lines, each interval subdivided this
 //! many times
 extern int adjpop_ray_refinement;

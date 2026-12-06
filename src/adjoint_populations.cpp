@@ -880,7 +880,7 @@ vector<double> build_comb(int n)
         const auto& rx = *nuc.reactions_[ch[c].i_rx];
         double E_out;
         rx.products_[ch[c].i_prod].sample_energy_and_pdf(
-          Ek, 2.0 * prn(&s) - 1.0, E_out, &s);
+          Ek, 2.0 * prn(&s) - 1.0, E_out, &s, false, 0.0);
         if (!(E_out > 0.0))
           continue;
         double E_lab = E_out;
@@ -953,14 +953,14 @@ int lab_density(const ReactionProduct& prod, bool in_cm, double E_in,
 {
   if (!in_cm) {
     double E_out;
-    dens[0] = prod.sample_energy_and_pdf(E_in, mu, E_out, seed);
+    dens[0] = prod.sample_energy_and_pdf(E_in, mu, E_out, seed, false, 0.0);
     E_lab[0] = E_out;
     return 1;
   }
   const uint64_t s0 = *seed;
   uint64_t s1 = s0;
   double E_cm;
-  prod.sample_energy_and_pdf(E_in, 0.0, E_cm, &s1);
+  prod.sample_energy_and_pdf(E_in, 0.0, E_cm, &s1, false, 0.0);
   *seed = s1;
   if (!(E_cm > 0.0))
     return 0;
@@ -978,7 +978,7 @@ int lab_density(const ReactionProduct& prod, bool in_cm, double E_in,
     const double mu_cm = std::clamp((sp * mu - b) / a, -1.0, 1.0);
     uint64_t s2 = s0;
     double E_cm2;
-    const double pdf = prod.sample_energy_and_pdf(E_in, mu_cm, E_cm2, &s2);
+    const double pdf = prod.sample_energy_and_pdf(E_in, mu_cm, E_cm2, &s2, false, 0.0);
     dens[n] = pdf * sp * sp / (a * D);
     E_lab[n] = sp * sp;
     ++n;

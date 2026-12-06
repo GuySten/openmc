@@ -1212,6 +1212,9 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
       break;
     xj -= q[jc];
   }
+  // rounding can carry the draw past the last energy with weight
+  while (jc > 0 && !(q[jc] > 0.0))
+    --jc;
   const double qj = q[jc] / qs;
 
   // Line k's factor is b_k wc_k(jc) / qj, linear in the line's channels:

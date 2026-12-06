@@ -1288,6 +1288,8 @@ class AdjointPopulations:
         err = _comb_error_on(energy, check)
         if err is not None:
             group['comb_error'] = err
+            group['comb_error_std_dev'] = _comb_error_std_dev_on(energy,
+                                                                 check)
 
     def photoneutron_reactivity(self, depth=None):
         """Reactivity added by the photoneutrons, 1/k - 1/k'."""
@@ -1546,7 +1548,8 @@ class DetectorResponse:
     values : numpy.ndarray
         Response per unit source weight, [batch, category, origin]
     source : numpy.ndarray
-        Source weight per generation, [batch, category, origin]
+        Source weight of each batch, summed over its generations, [batch,
+        category, origin]
     tally : openmc.Tally or None
         The detector tally it was read from
     selection : list of (openmc.Filter, numpy.ndarray)
@@ -1901,11 +1904,14 @@ class DetectorResponse:
                 g.attrs['fission_fraction'] = frac
                 if pops.ray_comb_check and self._off_rayc < self._n_cat:
                     try:
-                        err = _comb_error_on(grid, self.comb_check(name))
+                        check = self.comb_check(name)
+                        err = _comb_error_on(grid, check)
                     except ValueError:
                         err = None
                     if err is not None:
                         g['comb_error'] = err
+                        g['comb_error_std_dev'] = \
+                            _comb_error_std_dev_on(grid, check)
 
     def direct_response(self, target, energies, cross_sections=None):
         """Direct detector reading per photon born at a fission: the
@@ -2073,6 +2079,8 @@ class DetectorResponse:
         ko = (1.0, 0.0) if k_operating is None else \
             (float(getattr(k_operating, 'n', k_operating)),
              float(getattr(k_operating, 's', 0.0)))
+        if not ko[0] > 0.0:
+            raise ValueError(f'k_operating = {ko[0]}: give a positive k.')
         if not 0.0 < ks[0] / ko[0] < 1.0:
             raise ValueError(
                 f'k_shutdown / k_operating = {ks[0] / ko[0]:.5f}: the '
@@ -2179,6 +2187,17 @@ def _comb_error_on(grid, check):
     if not ok.any():
         return None
     return np.interp(np.asarray(grid, float), check['energy'][ok], err[ok])
+
+
+def _comb_error_std_dev_on(grid, check):
+    """The Monte Carlo standard deviation of :func:`_comb_error_on`'s
+    error, interpolated the same way; None without lines."""
+    err = np.array([e.n for e in check['error']], dtype=float)
+    sd = np.array([e.s for e in check['error']], dtype=float)
+    ok = np.isfinite(err) & np.isfinite(sd)
+    if not ok.any():
+        return None
+    return np.interp(np.asarray(grid, float), check['energy'][ok], sd[ok])
 
 
 def _two_comb(energies, fine, coarse, tol=0.01):

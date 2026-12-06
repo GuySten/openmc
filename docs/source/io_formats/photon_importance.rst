@@ -36,6 +36,21 @@ photons :math:`S_r(E)` of what it makes, per atom made, add
                the importance was read.
              - **n_batches** (*int*) -- Number of active batches.
              - **keff** (*double*) -- Eigenvalue of the run.
+             - **keff_std_dev** (*double*) -- Its standard deviation, if
+               the statepoint had it.
+             - **source** (*char[]*) -- 'detector_response' for a file
+               written by
+               :meth:`openmc.DetectorResponse.export_photon_importance`,
+               absent for the photon importance.
+             - **labels** (*char[]*) -- A detector response's bins as JSON
+               (e.g. a mesh element's indices and centroid).
+             - **reading**, **reading_std_dev** (*double*) -- A detector
+               response's reading of one fission-neutron generation from
+               elsewhere (an ordinary tally), if given, to use instead of
+               **fission_reading**.
+             - **fission_neutrons_per_fission** (*double*) -- A detector
+               response's run's fission neutrons per fission, with
+               **fission_reading**.
              - **threshold** (*double*) -- Photoneutron threshold of the
                target medium [eV].
              - **rtol** (*double*) -- Tolerance of linear interpolation of the
@@ -52,6 +67,12 @@ photons :math:`S_r(E)` of what it makes, per atom made, add
            - **fission_lifetime** (*double[]*) -- Lifetime-weighted
              fission-root sum of each batch; the generation time is its mean
              over :math:`k` times the mean of **fission_importance**.
+           - **fission_reading** (*double[]*) -- A detector response's
+             reading of one generation of fission neutrons in each batch,
+             per fission neutron (:meth:`openmc.DetectorResponse.fission_reading`).
+             A detector response's **fission_importance** is all ones and
+             its tables are the reading per photon line of unit intensity
+             per fission, so a fold gives the direct reading per fission.
 
 **/nuclides/<name>/**
 
@@ -77,6 +98,11 @@ photons :math:`S_r(E)` of what it makes, per atom made, add
              about the true value times one plus it), a third of the
              coarse-to-fine comb difference interpolated from the ray lines.
              A detector response's file has it for the reading per line.
+             Lines both combs read the same (photoneutrons only in an
+             interval they share) carry no error and take their
+             neighbours'.
+           - **comb_error_std_dev** (*double[]*) -- With **comb_error**:
+             its Monte Carlo standard deviation, interpolated the same way.
 
 **/reactions/<label>/**, one per probed reaction (e.g. ``Al27(n,gamma)``),
 listed in the root attribute **reactions** (*char[][]*):

@@ -229,6 +229,12 @@ def test_ray_trees_match_probe_trees(detector_comb, run_in_tmpdir):
                         g['comb_error'][()],
                         np.interp(g['energy'][()], check['energy'][ok],
                                   err[ok]))
+                    err_sd = np.array([e.s for e in check['error']])
+                    ok &= np.isfinite(err_sd)
+                    np.testing.assert_allclose(
+                        g['comb_error_std_dev'][()],
+                        np.interp(g['energy'][()], check['energy'][ok],
+                                  err_sd[ok]))
 
     points = detector_comb.get('photoneutron_ray_detector_comb_points')
     assert n_trees == detector_comb.get('photoneutron_ray_detector_trees', 1)

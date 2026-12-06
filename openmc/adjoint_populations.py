@@ -173,6 +173,12 @@ class AdjointPopulations:
     ray_comb_check : bool
         Whether every ray tree was also read with the coarse comb (every
         other comb energy) for the convergence check
+    ray_coarse_neutron_energies : numpy.ndarray or None
+        The comb check's coarse comb [eV]: every other energy of the comb,
+        from the first to the last (an even comb leaves one interval, its
+        finest in lethargy of those it can, to both combs)
+    ray_detector_coarse_neutron_energies : numpy.ndarray or None
+        As ray_coarse_neutron_energies, for the detector trees' own comb
     ray_weight_coarse : numpy.ndarray or None
         As ray_weight, read with the coarse comb, if ray_comb_check
     ray_weight_coarse_by_target : numpy.ndarray or None
@@ -319,6 +325,8 @@ class AdjointPopulations:
         self.ray_detector_trees = 1
         self.ray_comb_check = False
         self.ray_weight_coarse = None
+        self.ray_coarse_neutron_energies = None
+        self.ray_detector_coarse_neutron_energies = None
         self.ray_weight_coarse_by_target = None
         self.ray_fission_weight = None
         self.ray_photon_energies = None
@@ -343,6 +351,10 @@ class AdjointPopulations:
                  len(self.ray_photon_energies), len(self.probe_targets), nd))
             self.ray_weight_by_target = rw[:, 0]
             self.ray_weight = self.ray_weight_by_target.sum(axis=3)
+            for name in ('ray_coarse_neutron_energies',
+                         'ray_detector_coarse_neutron_energies'):
+                if name in group:
+                    setattr(self, name, group[name][()])
             if self.ray_comb_check:
                 self.ray_weight_coarse_by_target = rw[:, 1]
                 self.ray_weight_coarse = rw[:, 1].sum(axis=3)
@@ -359,8 +371,11 @@ class AdjointPopulations:
             cats = tuple(int(c) for c in group['detector_categories'][()])
             n_origin = int(group['detector_n_origin_bins'][()])
             self.detector_categories = cats
+            # files written before the comb check had no coarse
+            # categories: the offset is then past the last one
             self.detector_coarse_offset = \
-                int(group['detector_coarse_offset'][()])
+                int(group['detector_coarse_offset'][()]) \
+                if 'detector_coarse_offset' in group else cats[3]
             self.detector_source = group['detector_source'][()].reshape(
                 (self.n_batches, cats[3], n_origin))
             self.n_detector_histories = int(group['n_detector_histories'][()])
@@ -785,12 +800,15 @@ class AdjointPopulations:
         """Convergence check of the rays' neutron comb for the importance.
 
         Every ray tree is scored twice: with the comb's linear interpolation
-        and with that of a coarse comb, every other comb energy. Halving the
+        and with that of a coarse comb, every other comb energy from the
+        first to the last (with an even number of energies, one interval,
+        the comb's finest in lethargy of those it can be, is left to both). Halving the
         comb's spacing cuts the interpolation error about four times where
         the importance is smooth, so the comb's own error is about a third
         of the difference between the two readings (about a half at a kink,
         such as a reaction threshold). Both readings come from the same
-        trees, so their difference is much less noisy than either.
+        trees; the trees at the energies only the fine comb has score only
+        its reading, so the difference is about as noisy as a reading.
 
         Parameters
         ----------
@@ -817,11 +835,13 @@ class AdjointPopulations:
             relative error, difference / 3), 'z' (difference over its
             sigma), 'mc' (the line's Monte Carlo relative standard
             deviation), 'tolerance' (the larger of tol and 'mc'), 'verdict'
-            per line and 'overall'. A line FAILs if its error is
-            significant (``|z| > 3``) and above its tolerance, is
-            'inconclusive' if the error's sigma alone is above it, and
-            passes otherwise; 'overall' is the worst (inconclusive without
-            lines). Lines without importance are left out.
+            per line and 'overall'. A line passes if its estimated error
+            plus twice that error's standard deviation is within its
+            tolerance, FAILs if the error less twice its standard deviation
+            is above it, and is 'inconclusive' otherwise, or if both combs
+            read it identically (its photoneutrons all fall in an interval
+            the two combs share); 'overall' is the worst (inconclusive
+            without lines). Lines without importance are left out.
         """
         if not self.ray_comb_check:
             raise ValueError('The calculation did not use the comb check.')
@@ -1939,7 +1959,7 @@ class DetectorResponse:
         reading per photon of each ray line with the comb's interpolation
         and with a coarse comb's, every other comb energy, from the same
         trees. The comb's own error is about a third of their difference
-        (a half at a kink). With bins selected
+        (a half at a kink), and the verdicts are as there. With bins selected
         (:meth:`AdjointPopulations.detector_response`), the check is of the
         reading in those bins, e.g. one mesh element: the reading's energy
         dependence, and so the comb it needs, can vary by location.
@@ -2165,15 +2185,23 @@ def _two_comb(energies, fine, coarse, tol=0.01):
     """The two-comb check from per-batch values at each line, [batch, line],
     read with a comb and with its coarse comb, with a verdict per line: the
     comb's error is tolerated up to tol or, if larger, the line's own Monte
-    Carlo relative standard deviation."""
+    Carlo relative standard deviation.  A line passes when its estimated
+    error is below that tolerance by two of its standard deviations, fails
+    when above it by two, and is inconclusive otherwise, or when the two
+    combs read it identically (its photoneutrons all fall in an interval
+    both combs share)."""
     E = np.asarray(energies, float)
     fine = np.asarray(fine, float)
     n = fine.shape[0]
-    energy, diff, mc = [], [], []
+    coarse = np.asarray(coarse, float)
+    energy, diff, mc, same = [], [], [], []
     for i in range(E.size):
         if not fine[:, i].any():
             continue
         energy.append(E[i])
+        # both combs read the line the same in every batch (to rounding)
+        same.append(np.allclose(coarse[:, i], fine[:, i], rtol=1e-12,
+                                atol=0.0))
         diff.append(_delta(lambda a, c: c / a - 1.0,
                            [fine[:, i], coarse[:, i]]))
         m = fine[:, i].mean()
@@ -2183,14 +2211,23 @@ def _two_comb(energies, fine, coarse, tol=0.01):
     mc = np.array(mc)
     allowed = np.fmax(tol, mc)
     z = np.array([x.n / x.s if x.s > 0 else np.nan for x in diff])
-    verdict = np.array(
-        ['FAIL' if abs(zi) > 3.0 and abs(x.n) / 3.0 > a else
-         'inconclusive' if not x.s / 3.0 <= a else 'pass'
-         for x, zi, a in zip(diff, z, allowed)], dtype=object)
+    def judge(x, a, same):
+        e, s = abs(x.n) / 3.0, x.s / 3.0
+        if same or not (np.isfinite(e) and np.isfinite(s)):
+            return 'inconclusive'
+        if e - 2.0 * s > a:
+            return 'FAIL'
+        return 'pass' if e + 2.0 * s <= a else 'inconclusive'
+    verdict = np.array([judge(x, a, c) for x, a, c in
+                        zip(diff, allowed, same)], dtype=object)
     overall = 'FAIL' if 'FAIL' in verdict else 'inconclusive' \
         if 'inconclusive' in verdict or verdict.size == 0 else 'pass'
+    # the comb's error where the combs differ there; unknown (NaN, so the
+    # exported comb_error takes its neighbours') where they coincide
+    error = np.array([ufloat(np.nan, np.nan) if c else x / 3.0
+                      for x, c in zip(diff, same)], dtype=object)
     return {'energy': np.array(energy), 'difference': diff,
-            'error': diff / 3.0, 'z': z, 'mc': mc, 'tolerance': allowed,
+            'error': error, 'z': z, 'mc': mc, 'tolerance': allowed,
             'verdict': verdict, 'overall': overall}
 
 

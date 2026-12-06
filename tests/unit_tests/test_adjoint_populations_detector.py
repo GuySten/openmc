@@ -233,7 +233,8 @@ def test_ray_trees_match_probe_trees(detector_comb, run_in_tmpdir):
     points = detector_comb.get('photoneutron_ray_detector_comb_points')
     assert n_trees == detector_comb.get('photoneutron_ray_detector_trees', 1)
     if points:
-        assert len(det_comb) == points
+        # with the comb check, rounded up to an odd number
+        assert len(det_comb) == points + (points % 2 == 0)
     elif n_trees > 1:
         np.testing.assert_array_equal(det_comb, comb)
     else:
@@ -777,9 +778,11 @@ def test_direct_share(run_in_tmpdir):
 def test_comb_check_vanishes_on_two_point_comb(run_in_tmpdir):
     """The coarse comb of a two-point comb is the comb itself, so the two
     readings of every ray line are the same, for the importance and the
-    detector alike. Without the check there are no coarse categories."""
+    detector alike: the check sees nothing and says so ('inconclusive',
+    no error). Without the check there are no coarse categories."""
     model, det, _ = detector_model(photoneutrons=True)
-    model.settings.adjoint_populations['photoneutron_ray_comb_points'] = 2
+    model.settings.adjoint_populations['photoneutron_ray_neutron_energies'] \
+        = [1.0e5, 2.0e6]
     sp_path = model.run(**run_kwargs())
     with openmc.StatePoint(sp_path) as sp:
         pops = sp.adjoint_populations
@@ -787,11 +790,14 @@ def test_comb_check_vanishes_on_two_point_comb(run_in_tmpdir):
         checks = [pops.comb_check(), response.comb_check()]
         np.testing.assert_allclose(pops.ray_weight_coarse, pops.ray_weight,
                                    rtol=1e-12)
+        np.testing.assert_array_equal(pops.ray_coarse_neutron_energies,
+                                      pops.ray_neutron_energies)
     for check in checks:
         assert len(check['energy']) > 0
         assert all(abs(d.n) < 1e-9 for d in check['difference'])
-        assert check['overall'] == 'pass'
-        assert list(check['verdict']) == ['pass'] * len(check['energy'])
+        assert check['overall'] == 'inconclusive'
+        assert set(check['verdict']) == {'inconclusive'}
+        assert all(np.isnan(e.n) for e in check['error'])
 
     model.settings.adjoint_populations['photoneutron_ray_comb_check'] = False
     sp_path = model.run(**run_kwargs())
@@ -868,3 +874,35 @@ def test_two_comb_verdicts():
     check = _two_comb([1.0, 3.0], fine[:, [0, 2]], coarse[:, [0, 2]])
     assert check['overall'] == 'inconclusive'
     assert _two_comb([1.0], fine[:, :1], coarse[:, :1])['overall'] == 'pass'
+    # a line both combs read the same is not checked: inconclusive, with
+    # no error; a line just within the tolerance but noisy is inconclusive
+    same = _two_comb([1.0], fine[:, :1], fine[:, :1])
+    assert same['overall'] == 'inconclusive' and np.isnan(same['error'][0].n)
+    edge = fine[:, :1] * (1.0 + 0.027 + rng.normal(0.0, 0.02, (40, 1)))
+    assert _two_comb([1.0], fine[:, :1], edge)['overall'] == 'inconclusive'
+
+
+def test_coarse_comb_halves_every_interval(run_in_tmpdir):
+    """With the comb check a built comb gets an odd number of points, and
+    the coarse comb is every other one of them from the first to the last;
+    a given comb with an even number leaves its finest interval in
+    lethargy (of those it can) to both combs."""
+    model, det, _ = detector_model(photoneutrons=True)
+    model.settings.adjoint_populations['photoneutron_ray_comb_points'] = 6
+    sp_path = model.run(**run_kwargs())
+    with openmc.StatePoint(sp_path) as sp:
+        pops = sp.adjoint_populations
+        assert len(pops.ray_neutron_energies) == 7
+        np.testing.assert_array_equal(pops.ray_coarse_neutron_energies,
+                                      pops.ray_neutron_energies[::2])
+    del model.settings.adjoint_populations['photoneutron_ray_comb_points']
+    comb = [1.0e5, 1.0e6, 2.0e6, 2.2e6, 5.0e6, 1.0e7]
+    model.settings.adjoint_populations['photoneutron_ray_neutron_energies'] \
+        = comb
+    sp_path = model.run(**run_kwargs())
+    with openmc.StatePoint(sp_path) as sp:
+        pops = sp.adjoint_populations
+        # intervals at even indices: 1e5-1e6, 2e6-2.2e6, 5e6-1e7; the
+        # second is the finest and stays whole
+        np.testing.assert_allclose(pops.ray_coarse_neutron_energies,
+                                   [1.0e5, 2.0e6, 2.2e6, 1.0e7])

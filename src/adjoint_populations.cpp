@@ -129,8 +129,8 @@ vector<double> ray_lines;
 vector<double> ray_comb;
 // The detector trees' own comb (empty: they use ray_comb), set by init()
 vector<double> det_comb;
-// The coarse combs of the convergence check: every other energy of the comb
-// and its last, with their indices on the comb
+// The coarse combs of the convergence check: every other energy of the comb,
+// from its first to its last, with their indices on the comb
 vector<double> ray_comb_c, det_comb_c;
 vector<int> ray_comb_ci, det_comb_ci;
 int n_ray_lines()
@@ -1648,24 +1648,50 @@ void init()
     if (ray_comb.empty())
       ray_comb.assign(2, 1.0); // placeholder so that rays_on() holds
     init_rays();
+    // A built comb has an odd number of points with the comb check, so that
+    // the coarse comb halves every interval of it
+    auto points = [](int n) {
+      return settings::adjpop_ray_comb_check && n > 1 && n % 2 == 0 ? n + 1
+                                                                    : n;
+    };
     if (settings::adjpop_ray_neutron_energies.empty())
-      ray_comb = build_comb(settings::adjpop_ray_comb_points);
+      ray_comb = build_comb(points(settings::adjpop_ray_comb_points));
     // The detector trees' comb: their own, or the rays' when only their
     // number per ray root is raised
     if (settings::adjpop_ray_detector_comb_points > 0)
-      det_comb = build_comb(settings::adjpop_ray_detector_comb_points);
+      det_comb =
+        build_comb(points(settings::adjpop_ray_detector_comb_points));
     else if (settings::adjpop_ray_detector_trees > 1)
       det_comb = ray_comb;
-    // The coarse combs: every other energy, and the last
+    // The coarse combs: every other energy, from the first to the last. An
+    // even number of points leaves one interval unpaired, which both combs
+    // then share and the check cannot see: it is put where the comb is
+    // finest in lethargy, at an even index u, so that the coarse comb is
+    // 0, 2, ..., u, u+1, u+3, ..., M-1.
     auto coarse = [](const vector<double>& c, vector<double>& cc,
                     vector<int>& ci) {
       cc.clear();
       ci.clear();
       const int M = static_cast<int>(c.size());
-      for (int j = 0; j < M; j += 2)
+      int u = M - 2; // the unpaired interval's first point (M even)
+      if (M % 2 == 0) {
+        double w_min = INFTY;
+        for (int j = 0; j + 1 < M; j += 2) {
+          const double w = std::abs(std::log(c[j + 1] / c[j]));
+          if (w < w_min) {
+            w_min = w;
+            u = j;
+          }
+        }
+      }
+      for (int j = 0; j < M; j += 2) {
         ci.push_back(j);
-      if (ci.back() != M - 1)
-        ci.push_back(M - 1);
+        if (M % 2 == 0 && j == u) {
+          for (int k = u + 1; k < M; k += 2)
+            ci.push_back(k);
+          break;
+        }
+      }
       for (int j : ci)
         cc.push_back(c[j]);
     };
@@ -2852,6 +2878,12 @@ void write_results(hid_t file_id)
     write_dataset(group, "ray_photon_energies", ray_lines);
     write_dataset(group, "ray_refinement", settings::adjpop_ray_refinement);
     write_dataset(group, "ray_comb_check", static_cast<int>(comb_check_on()));
+    if (comb_check_on()) {
+      write_dataset(group, "ray_coarse_neutron_energies", ray_comb_c);
+      if (!det_comb.empty())
+        write_dataset(
+          group, "ray_detector_coarse_neutron_energies", det_comb_c);
+    }
     // [batch][comb][probe bin][line][target][depth]: uncollided photoneutron
     // importance, read with the comb and, with the comb check, the coarse
     // comb
@@ -3048,8 +3080,9 @@ void read_results(hid_t file_id)
       check(read_vector("ray_detector_neutron_energies") == det_comb &&
             nt == settings::adjpop_ray_detector_trees);
     }
-    check(object_exists(group, "ray_comb_check") &&
-          (read_int("ray_comb_check") != 0) == comb_check_on());
+    // A statepoint written before the comb check had none
+    check((object_exists(group, "ray_comb_check") &&
+            read_int("ray_comb_check") != 0) == comb_check_on());
     rw = read_batches("ray_weight", batch_rw);
     rj = read_batches("ray_comb_weight", batch_rj);
     rf = read_batches("ray_fission_weight", batch_rf);

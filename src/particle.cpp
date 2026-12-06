@@ -142,6 +142,7 @@ bool Particle::create_secondary(
     bank.lifetime = lifetime();
     bank.delayed_group = delayed_group();
   }
+  bank.parent_nuclide = parent_nuclide();
 
   local_secondary_bank().emplace_back(bank);
   return true;

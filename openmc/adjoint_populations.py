@@ -1099,8 +1099,9 @@ class AdjointPopulations:
         The file holds, at the root, the attributes ``filetype``
         ('photon_importance'), ``version`` (1, 1), ``nuclides`` (the bin
         names, 'other' for every fissioning nuclide not named), ``depth``,
-        ``n_batches``, ``keff`` and ``threshold`` (of the photoneutron target,
-        the lowest of the targets' [eV]); the datasets ``fission_importance`` [batch], the fission-root
+        ``n_batches``, ``keff``, ``keff_std_dev`` (when known) and
+        ``threshold`` (of the photoneutron target, the lowest of the
+        targets' [eV]); the datasets ``fission_importance`` [batch], the fission-root
         importance I_F of each batch, ``delayed_importance`` [batch, group],
         the delayed-root importance of each delayed group, and
         ``fission_lifetime`` [batch], the lifetime-weighted fission-root sum
@@ -1196,6 +1197,8 @@ class AdjointPopulations:
             f.attrs['depth'] = d
             f.attrs['n_batches'] = self.n_batches
             f.attrs['keff'] = self.keff
+            if self.keff_std_dev is not None:
+                f.attrs['keff_std_dev'] = self.keff_std_dev
             f.attrs['threshold'] = tables[names[0]].threshold
             f.attrs['rtol'] = rtol
             f.attrs['floor'] = floor

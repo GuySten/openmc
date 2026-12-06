@@ -567,6 +567,12 @@ def test_export_photon_importance(run_in_tmpdir):
         g['probe_fission_nuclides'] = 'U235 other'
         g['probe_weight'] = pw.ravel()
         g['probe_fission_weight'] = pf.ravel()
+    from uncertainties import ufloat
+    _read('ap.h5', ufloat(1.02, 0.003)).export_photon_importance(
+        'imp.h5', t, depth=L, rtol=0.01)
+    with h5py.File('imp.h5', 'r') as f:
+        assert f.attrs['keff'] == pytest.approx(1.02)
+        assert f.attrs['keff_std_dev'] == pytest.approx(0.003)
     ap = _read('ap.h5', 1.02)
     ap.export_photon_importance('imp.h5', t, depth=L, rtol=0.01)
     tables = ap.probe_importances(t, depth=L, rtol=0.01)
@@ -576,6 +582,7 @@ def test_export_photon_importance(run_in_tmpdir):
         assert [n.decode() for n in f.attrs['nuclides']] == ['U235', 'other']
         assert f.attrs['depth'] == L
         assert f.attrs['keff'] == pytest.approx(1.02)
+        assert 'keff_std_dev' not in f.attrs
         assert f.attrs['threshold'] == pytest.approx(t.threshold)
         i_f = f['fission_importance'][()]
         assert np.allclose(i_f, w[:, CLASS_FISSION].sum(axis=1)[:, L])

@@ -800,7 +800,13 @@ class AdjointPopulations:
         depth : int, optional
             Depth of the importance; n_generation if None
         tol : float
-            Tolerated relative error of the comb, for the verdicts
+            Relative error of the comb tolerated whatever the Monte Carlo
+            error, for the verdicts. A line's own Monte Carlo relative
+            standard deviation, where larger, is tolerated instead: the
+            comb's error is carried into the standard deviations of the
+            share (:meth:`DetectorResponse.direct_share`, the
+            ``comb_error`` of the exported files), so a comb error below
+            the Monte Carlo error adds little to them.
 
         Returns
         -------
@@ -809,9 +815,11 @@ class AdjointPopulations:
             of the line with the coarse comb over that with the comb, minus
             one, uncertainties.UFloat), 'error' (the comb's estimated
             relative error, difference / 3), 'z' (difference over its
-            sigma), 'verdict' per line and 'overall'. A line FAILs if its
-            error is significant (``|z| > 3``) and above tol, is
-            'inconclusive' if the error's sigma alone is above tol, and
+            sigma), 'mc' (the line's Monte Carlo relative standard
+            deviation), 'tolerance' (the larger of tol and 'mc'), 'verdict'
+            per line and 'overall'. A line FAILs if its error is
+            significant (``|z| > 3``) and above its tolerance, is
+            'inconclusive' if the error's sigma alone is above it, and
             passes otherwise; 'overall' is the worst (inconclusive without
             lines). Lines without importance are left out.
         """
@@ -1942,7 +1950,10 @@ class DetectorResponse:
             Fissioning-nuclide bin or probed reaction; the fissioning-nuclide
             bins mixed by their fission weight if None
         tol : float
-            Tolerated relative error of the comb, for the verdicts
+            Relative error of the comb tolerated whatever the Monte Carlo
+            error; a line's own Monte Carlo relative standard deviation,
+            where larger, is tolerated instead
+            (:meth:`AdjointPopulations.comb_check`)
 
         Returns
         -------
@@ -1968,7 +1979,7 @@ class DetectorResponse:
         return _two_comb(pops.ray_photon_energies, fine, coarse, tol)
 
     def direct_share(self, target, k_shutdown, energies=None, reading=None,
-                     cross_sections=None, k_operating=None):
+                     cross_sections=None, k_operating=None, comb=True):
         """Direct photoneutron share of the detector reading after
         shutdown, per photon line, from this eigenvalue run of the critical
         state and the shut-down k.
@@ -1997,6 +2008,12 @@ class DetectorResponse:
         run's own normalization), and needs k_s from the same model, not a
         measured one.
 
+        With the comb check (``photoneutron_ray_comb_check``), the comb's
+        estimated error of D (:meth:`comb_check`) and of I
+        (:meth:`AdjointPopulations.comb_check`) is in the standard
+        deviations: each one variable, fully correlated over the lines
+        (one comb interpolates them all), D's and I's independent.
+
         Parameters
         ----------
         target, cross_sections
@@ -2013,12 +2030,16 @@ class DetectorResponse:
         reading : float or uncertainties.UFloat, optional
             r from an ordinary tally of the same detector (per source
             particle), in place of the detector trees'
+        comb : bool
+            Carry the comb's estimated error, where the run checked it
 
         Returns
         -------
         dict of str to numpy.ndarray
             'energy' [eV], and per energy as uncertainties.UFloat:
-            'direct' (D), 'worth' (I), 'descendants' (F) and 'share'
+            'direct' (D), 'worth' (I), 'descendants' (F) and 'share'; and
+            'comb_error_direct', 'comb_error_worth', the comb's estimated
+            relative errors of D and I carried (zero without a check)
 
         """
         pops = self._pops
@@ -2074,11 +2095,39 @@ class DetectorResponse:
             return tuple(_delta(f, cols, extra) for f in (D, I, F, S))
 
         res = [parts(i) for i in range(energies.size)]
-        return {'energy': energies,
-                'direct': np.array([r[0] for r in res]),
-                'worth': np.array([r[1] for r in res]),
-                'descendants': np.array([r[2] for r in res]),
-                'share': np.array([r[3] for r in res])}
+        out = {'energy': energies,
+               'direct': np.array([r[0] for r in res]),
+               'worth': np.array([r[1] for r in res]),
+               'descendants': np.array([r[2] for r in res]),
+               'share': np.array([r[3] for r in res])}
+
+        # the comb's errors: one variable each for D and I, so that they
+        # are correlated over the lines and between D, I, F and the share
+        eps = {'d': np.zeros(energies.size), 'i': np.zeros(energies.size)}
+        if comb and pops.ray_comb_check and self._off_rayc < self._n_cat:
+            for side, check in (('d', self.comb_check),
+                                ('i', pops.comb_check)):
+                try:
+                    e = _comb_error_on(energies, check())
+                except ValueError:
+                    e = None
+                if e is not None:
+                    eps[side] = e
+        eps_d, eps_i = eps['d'], eps['i']
+        if eps_d.any() or eps_i.any():
+            x_d = ufloat(0.0, 1.0, 'comb D')
+            x_i = ufloat(0.0, 1.0, 'comb I')
+            for i in range(energies.size):
+                d_, w_, f_, s_ = (out[k][i] for k in
+                                  ('direct', 'worth', 'descendants', 'share'))
+                out['direct'][i] = d_ + d_.n * eps_d[i] * x_d
+                out['worth'][i] = w_ + w_.n * eps_i[i] * x_i
+                out['descendants'][i] = f_ + f_.n * eps_i[i] * x_i
+                g = s_.n * (1.0 - s_.n)
+                out['share'][i] = s_ + g * (eps_d[i] * x_d - eps_i[i] * x_i)
+        out['comb_error_direct'] = eps_d
+        out['comb_error_worth'] = eps_i
+        return out
 
 
 def _detector_direct_batches(resp, target, energies, cross_sections):
@@ -2114,26 +2163,35 @@ def _comb_error_on(grid, check):
 
 def _two_comb(energies, fine, coarse, tol=0.01):
     """The two-comb check from per-batch values at each line, [batch, line],
-    read with a comb and with its coarse comb, with a verdict per line."""
+    read with a comb and with its coarse comb, with a verdict per line: the
+    comb's error is tolerated up to tol or, if larger, the line's own Monte
+    Carlo relative standard deviation."""
     E = np.asarray(energies, float)
-    energy, diff = [], []
+    fine = np.asarray(fine, float)
+    n = fine.shape[0]
+    energy, diff, mc = [], [], []
     for i in range(E.size):
         if not fine[:, i].any():
             continue
         energy.append(E[i])
         diff.append(_delta(lambda a, c: c / a - 1.0,
                            [fine[:, i], coarse[:, i]]))
+        m = fine[:, i].mean()
+        mc.append(fine[:, i].std(ddof=1) / np.sqrt(n) / abs(m)
+                  if n > 1 and m != 0.0 else np.nan)
     diff = np.array(diff)
+    mc = np.array(mc)
+    allowed = np.fmax(tol, mc)
     z = np.array([x.n / x.s if x.s > 0 else np.nan for x in diff])
     verdict = np.array(
-        ['FAIL' if abs(zi) > 3.0 and abs(x.n) / 3.0 > tol else
-         'inconclusive' if not x.s / 3.0 <= tol else 'pass'
-         for x, zi in zip(diff, z)], dtype=object)
+        ['FAIL' if abs(zi) > 3.0 and abs(x.n) / 3.0 > a else
+         'inconclusive' if not x.s / 3.0 <= a else 'pass'
+         for x, zi, a in zip(diff, z, allowed)], dtype=object)
     overall = 'FAIL' if 'FAIL' in verdict else 'inconclusive' \
         if 'inconclusive' in verdict or verdict.size == 0 else 'pass'
     return {'energy': np.array(energy), 'difference': diff,
-            'error': diff / 3.0, 'z': z, 'verdict': verdict,
-            'overall': overall}
+            'error': diff / 3.0, 'z': z, 'mc': mc, 'tolerance': allowed,
+            'verdict': verdict, 'overall': overall}
 
 
 def _delta(fn, columns, extra=()):

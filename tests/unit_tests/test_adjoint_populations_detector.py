@@ -203,6 +203,13 @@ def test_ray_trees_match_probe_trees(detector_comb, run_in_tmpdir):
         assert all(np.isfinite(d.n) and d.s > 0 for d in check['difference'])
         for d, e in zip(check['difference'], check['error']):
             assert e.n == pytest.approx(d.n / 3.0)
+        # a line's comb error is tolerated up to its Monte Carlo error
+        assert np.all(check['mc'] > 0.0)
+        np.testing.assert_array_equal(check['tolerance'],
+                                      np.fmax(0.01, check['mc']))
+        for v, x, a in zip(check['verdict'], check['error'],
+                           check['tolerance']):
+            assert v != 'FAIL' or abs(x.n) > a
 
     # The exports carry each bin's comb error, interpolated from its check's
     # ray lines onto the table's grid
@@ -695,6 +702,24 @@ def test_direct_share(run_in_tmpdir):
     k_s = 0.9
     res = response.direct_share(heavy_water, k_s, energies=energies)
     assert np.array_equal(res['energy'], energies)
+    # the comb's estimated errors are in the sds: one variable for D and
+    # one for I, moving the share by s (1 - s) times their difference
+    bare = response.direct_share(heavy_water, k_s, energies=energies,
+                                 comb=False)
+    assert not bare['comb_error_direct'].any()
+    assert not bare['comb_error_worth'].any()
+    ed, ei = res['comb_error_direct'], res['comb_error_worth']
+    assert pops.ray_comb_check and (ed.any() or ei.any())
+    for q, rel in (('direct', ed), ('worth', ei), ('descendants', ei)):
+        for a, b, e in zip(res[q], bare[q], rel):
+            assert a.n == b.n
+            assert a.s ** 2 == pytest.approx(b.s ** 2 + (b.n * e) ** 2,
+                                             rel=1e-9)
+    for a, b, e1, e2 in zip(res['share'], bare['share'], ed, ei):
+        g = b.n * (1.0 - b.n)
+        assert a.n == b.n
+        assert a.s ** 2 == pytest.approx(
+            b.s ** 2 + g ** 2 * (e1 ** 2 + e2 ** 2), rel=1e-9)
     nu = pops.fission_neutrons_per_fission
     # U235 gives about 2.4 neutrons per fission
     assert 2.2 < nu < 2.7

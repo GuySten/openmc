@@ -401,6 +401,7 @@ list(APPEND libopenmc_SOURCES
   src/secondary_thermal.cpp
   src/secondary_uncorrelated.cpp
   src/settings.cpp
+  src/shadow_walks.cpp
   src/simulation.cpp
   src/source.cpp
   src/state_point.cpp

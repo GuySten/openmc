@@ -23,6 +23,7 @@
 #include "openmc/random_lcg.h"
 #include "openmc/reaction.h"
 #include "openmc/settings.h"
+#include "openmc/shadow_walks.h"
 #include "openmc/simulation.h"
 #include "openmc/tallies/filter_adjoint_root.h"
 #include "openmc/tallies/filter_match.h"
@@ -314,6 +315,8 @@ struct DetectorTree {
   //! The coarse comb's factors, scored from category cat_c on
   int cat_c {-1};
   const vector<double>* factor_c {nullptr};
+  //! A shadow-walk diagnostic walk, which scores nothing
+  bool diag {false};
 };
 vector<DetectorTree> thread_det;
 // The fission event of the probe photon being transported on each thread
@@ -510,11 +513,8 @@ int64_t copy_id(int64_t id, int c)
   return (c == 0) ? id : combine_ids({id, c, 808});
 }
 
-//! Transport one shadow-tree neutron from a root, with weight w, on a stream
-//! keyed on key. With ww_scale positive, the weight windows are scaled by it
-//! and played at birth. Returns the number of tracks.
-int64_t grow_tree(
-  const Root& root, double w, int64_t key, double ww_scale = 0.0)
+//! A shadow-tree neutron's site at a root, with weight w
+SourceSite tree_site(const Root& root, double w)
 {
   SourceSite site;
   site.r = root.r;
@@ -527,6 +527,16 @@ int64_t grow_tree(
   site.shadow_tag = pack_tag(root.cls, root.tag, root.ebin);
   site.shadow_t0 = 0.0;
   site.wgt_born = w;
+  return site;
+}
+
+//! Transport one shadow-tree neutron from a root, with weight w, on a stream
+//! keyed on key. With ww_scale positive, the weight windows are scaled by it
+//! and played at birth. Returns the number of tracks.
+int64_t grow_tree(
+  const Root& root, double w, int64_t key, double ww_scale = 0.0)
+{
+  SourceSite site = tree_site(root, w);
   if (ww_scale > 0.0) {
     // apply_weight_window() scales the windows by wgt_born / wgt_ww_born
     site.wgt_born = ww_scale;
@@ -586,6 +596,11 @@ void run_detector_tree(const DetectorRoot& d)
   state.cat_c = d.cat + det_off_rayc - det_off_ray;
   const int64_t n =
     grow_tree(d.root, d.w, combine_ids({d.root.seed_id, 909}), d.ww_scale);
+  if (shadow::enabled() && shadow::selected(d.root.seed_id)) {
+    // Walked at unit weight, without weight windows, scoring nothing
+    state.diag = true;
+    shadow::run(tree_site(d.root, 1.0), d.root.seed_id, d.cat);
+  }
   state = DetectorTree {};
 #pragma omp atomic
   n_detector_histories += n;
@@ -2490,6 +2505,7 @@ void run_shadow_pass()
 #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < n_det; ++i)
       run_detector_tree(det_roots[i]);
+    shadow::flush();
     model::time_grid.swap(saved_grid);
     simulation::time_adjpop_detectors.stop();
   }
@@ -3089,6 +3105,8 @@ void detector_bins(FilterMatch& match)
   if (!in_detector_tree())
     return;
   const auto& d = thread_det[thread_num()];
+  if (d.diag)
+    return;
   auto add = [&](int cat, double a) {
     const int i = cat * n_det_mesh + d.origin_bin;
     const double s = det_source[i];

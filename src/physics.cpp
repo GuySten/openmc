@@ -24,6 +24,7 @@
 #include "openmc/search.h"
 #include "openmc/secondary_uncorrelated.h"
 #include "openmc/settings.h"
+#include "openmc/shadow_walks.h"
 #include "openmc/simulation.h"
 #include "openmc/string_utils.h"
 #include "openmc/tallies/next_event_scoring.h"
@@ -1060,6 +1061,13 @@ void elastic_scatter(int i_nuclide, const Reaction& rx, double kT, Particle& p)
     mu_cm = d_->angle().sample(p.E(), p.current_seed());
   } else {
     mu_cm = uniform_distribution(-1., 1., p.current_seed());
+  }
+
+  // The shadow-walk diagnostic follows elastic scatters by what they sampled
+  if (shadow::elastic_record.on) {
+    shadow::elastic_record.set = true;
+    shadow::elastic_record.v_t = v_t;
+    shadow::elastic_record.mu_cm = mu_cm;
   }
 
   // Determine direction cosines in CM

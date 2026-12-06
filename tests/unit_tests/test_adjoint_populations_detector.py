@@ -88,7 +88,8 @@ def test_settings_roundtrip(run_in_tmpdir):
     s.adjoint_populations = {'n_generation': 2,
                              'detector_tallies': [tally, 9],
                              'photoneutron_ray_detector_comb_points': 20,
-                             'photoneutron_ray_detector_trees': 4}
+                             'photoneutron_ray_detector_trees': 4,
+                             'photoneutron_ray_correction_fraction': 0.2}
     assert s.adjoint_populations['detector_tallies'] == [7, 9]
     s.export_to_xml()
     assert openmc.Settings.from_xml().adjoint_populations == \
@@ -100,6 +101,10 @@ def test_settings_roundtrip(run_in_tmpdir):
         s.adjoint_populations = {'photoneutron_ray_detector_comb_points': 1}
     with pytest.raises(ValueError):
         s.adjoint_populations = {'photoneutron_ray_detector_trees': 0}
+    for phi in (0.0, 1.5):
+        with pytest.raises(ValueError):
+            s.adjoint_populations = {
+                'photoneutron_ray_correction_fraction': phi}
     with pytest.raises(ValueError):
         s.adjoint_populations = {'n_generation': 2,
                                  'detector_tallies': [3, 3]}
@@ -165,6 +170,9 @@ def test_detector_trees_match_analog(run_in_tmpdir):
     {'photoneutron_ray_detector_comb_points': 6,
      'photoneutron_ray_detector_trees': 3},
     {'photoneutron_ray_detector_trees': 2},
+    {'photoneutron_ray_correction_fraction': 0.5},
+    {'photoneutron_ray_detector_comb_points': 6,
+     'photoneutron_ray_correction_fraction': 0.5},
 ])
 def test_ray_trees_match_probe_trees(detector_comb, run_in_tmpdir):
     """With the ray check on, the probes' uncollided photoneutrons grow
@@ -186,6 +194,7 @@ def test_ray_trees_match_probe_trees(detector_comb, run_in_tmpdir):
         comb = pops.ray_neutron_energies
         det_comb = pops.ray_detector_neutron_energies
         n_trees = pops.ray_detector_trees
+        phi = pops.ray_correction_fraction
 
     # The leave-one-out comb checks: one entry per interior comb energy
     # with trees, a finite deviation and sigma
@@ -199,6 +208,8 @@ def test_ray_trees_match_probe_trees(detector_comb, run_in_tmpdir):
         assert len(check['energy']) > 0
         assert all(np.isfinite(d.n) and d.s > 0 for d in check['deviation'])
 
+    assert phi == detector_comb.get('photoneutron_ray_correction_fraction',
+                                    0.0)
     points = detector_comb.get('photoneutron_ray_detector_comb_points')
     assert n_trees == detector_comb.get('photoneutron_ray_detector_trees', 1)
     if points:

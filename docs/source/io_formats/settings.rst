@@ -220,6 +220,19 @@ sub-elements:
 
     *Default*: 1
 
+  :photoneutron_ray_correction_fraction:
+    Fraction of the ray roots, in (0, 1], that carry an unbiased correction
+    of the detector reading's comb interpolation. For each, one
+    photoneutron is drawn from the ray, and three detector trees start
+    from the same point and direction on one random stream: at its exact
+    energy and at the two comb energies around it. The first scores plus
+    one, the others minus their interpolation weights. The correction's
+    noise is that of independent trees, several times the reading's per
+    line, so a finer detector comb is usually the cheaper way to cut the
+    bias. Requires ray probes and detector tallies.
+
+    *Default*: none
+
   :photoneutron_ray_refinement:
     The rays' photon lines are the probe lines with every interval
     subdivided this many times, linearly in energy. The rays give every ray

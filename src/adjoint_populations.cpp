@@ -713,6 +713,15 @@ struct RayRoot {
   vector<Root> det_root;
   vector<vector<double>> det_factor;
   vector<double> det_wratio; //!< detector tree's weight over the ray root's
+  //! The grid correction, if this root carries one: the line and target
+  //! (k T + t) of a photoneutron drawn from the ray, its exact energy, the
+  //! comb interval and hat weight it falls in, and the trees' weight over
+  //! the ray root's
+  int corr_kt {-1};
+  double corr_E {0.0};
+  int corr_j0 {0};
+  double corr_w0 {0.0};
+  double corr_wratio {0.0};
 };
 
 //! One straight segment of a ray: material, length, start and direction
@@ -1069,6 +1078,14 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
   const int Md = static_cast<int>(det_comb.size());
   vector<double> wcd(static_cast<size_t>(K) * Md, 0.0);
   vector<double> wtd(static_cast<size_t>(K) * T * Md, 0.0);
+  // Every photoneutron of the ray at its exact energy, for the correction
+  struct Exact {
+    int k;
+    int t;
+    double w;
+    double E;
+  };
+  vector<Exact> exact;
   for (int k = 0; k < K; ++k) {
     if (!(pk[k] > 0.0))
       continue;
@@ -1086,6 +1103,7 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
         if (!(dens[q] > 0.0))
           continue;
         fsum += c.share * dens[q];
+        exact.push_back({k, c.target, c.share * dens[q], E_lab[q]});
         int j0;
         double w0;
         comb_weights(ray_comb, E_lab[q], j0, w0);
@@ -1188,6 +1206,64 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
   r.tag = 0;
   r.ebin = out.nbin * M + jc;
   r.seed_id = combine_ids({sid, 606});
+
+  // The grid correction. The trees above read the response at the comb
+  // energies, and every line's photoneutrons at energy E are given the
+  // linear interpolation (in lethargy) of their readings, which is biased
+  // where the response bends. For a fraction phi of the rays, one
+  // photoneutron is drawn from the ray: a line by the mixture the comb draw
+  // uses, then a channel and energy by its share of the line's density.
+  // Three detector trees start from the same point and direction on the
+  // same random stream, at E and at the two comb energies around it; the
+  // first scores +1, the others minus their hat weights, all times
+  // b_k / (share_k phi) on the drawn line and target. Their expected sum is
+  // the exact response less the interpolated one, so the corrected reading
+  // is unbiased, and the common stream keeps the difference's noise small.
+  out.corr_kt = -1;
+  const double phi = settings::adjpop_ray_correction_fraction;
+  if (phi > 0.0 && detectors_on()) {
+    uint64_t sc = init_seed(combine_ids({sid, 610}), STREAM_TRACKING);
+    if (prn(&sc) < phi) {
+      vector<double> share(K, 0.0);
+      double ssum = 0.0;
+      for (int k = 0; k < K; ++k)
+        if (b[k] > 0.0 && sk[k] > 0.0) {
+          share[k] = 0.5 * b[k] / bsum + 0.5 / n_live;
+          ssum += share[k];
+        }
+      double x = prn(&sc) * ssum;
+      int kc = -1;
+      for (int k = 0; k < K; ++k) {
+        if (!(share[k] > 0.0))
+          continue;
+        kc = k;
+        if (x < share[k])
+          break;
+        x -= share[k];
+      }
+      double esum = 0.0;
+      for (const auto& e : exact)
+        if (e.k == kc)
+          esum += e.w;
+      if (kc >= 0 && esum > 0.0) {
+        double y = prn(&sc) * esum;
+        const Exact* pick = nullptr;
+        for (const auto& e : exact) {
+          if (e.k != kc)
+            continue;
+          pick = &e;
+          if (y < e.w)
+            break;
+          y -= e.w;
+        }
+        const vector<double>& comb = det_comb.empty() ? ray_comb : det_comb;
+        comb_weights(comb, pick->E, out.corr_j0, out.corr_w0);
+        out.corr_kt = kc * T + pick->t;
+        out.corr_E = pick->E;
+        out.corr_wratio = b[kc] / (share[kc] / ssum) / R;
+      }
+    }
+  }
 
   // The detector trees, when they have a comb of their own: n energies on
   // it, drawn as jc was but stratified over one uniform, each tree with its
@@ -2354,6 +2430,25 @@ void run_shadow_pass()
           add_detector_root(
             rc, g.second / nc, det_off_comb + rr.nbin * Mc + j, {});
         }
+        // The grid correction's trees, on one stream
+        if (rr.corr_kt >= 0) {
+          const int KT = n_ray_lines() * n_targets();
+          const double phi = settings::adjpop_ray_correction_fraction;
+          const double w = g.second * rr.corr_wratio;
+          const double E[3] = {
+            rr.corr_E, comb[rr.corr_j0], comb[rr.corr_j0 + 1]};
+          const double a[3] = {1.0, -rr.corr_w0, -(1.0 - rr.corr_w0)};
+          for (int i = 0; i < 3; ++i) {
+            if (a[i] == 0.0)
+              continue;
+            Root rc = rr.root;
+            rc.E = E[i];
+            rc.seed_id = combine_ids({rr.root.seed_id, 611});
+            vector<double> fac(KT, 0.0);
+            fac[rr.corr_kt] = a[i] / phi;
+            add_detector_root(rc, w, detector_category(rr.root), fac);
+          }
+        }
       }
     const auto n_grow = static_cast<int64_t>(grow.size());
 #pragma omp parallel for schedule(static)
@@ -2780,6 +2875,9 @@ void write_results(hid_t file_id)
       write_dataset(
         group, "ray_detector_trees", settings::adjpop_ray_detector_trees);
     }
+    if (settings::adjpop_ray_correction_fraction > 0.0)
+      write_dataset(group, "ray_correction_fraction",
+        settings::adjpop_ray_correction_fraction);
     write_dataset(group, "ray_photon_energies", ray_lines);
     write_dataset(group, "ray_refinement", settings::adjpop_ray_refinement);
     // [batch][probe bin][line][target][depth]: uncollided photoneutron
@@ -2976,6 +3074,14 @@ void read_results(hid_t file_id)
       read_dataset(group, "ray_detector_trees", nt, true);
       check(read_vector("ray_detector_neutron_energies") == det_comb &&
             nt == settings::adjpop_ray_detector_trees);
+    }
+    // The grid correction's fraction, if any
+    const double phi = settings::adjpop_ray_correction_fraction;
+    check(object_exists(group, "ray_correction_fraction") == (phi > 0.0));
+    if (phi > 0.0) {
+      double f = 0.0;
+      read_dataset(group, "ray_correction_fraction", f, true);
+      check(f == phi);
     }
     rw = read_batches("ray_weight", batch_rw);
     rj = read_batches("ray_comb_weight", batch_rj);

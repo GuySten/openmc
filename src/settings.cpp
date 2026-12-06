@@ -149,6 +149,7 @@ int adjpop_ray_detector_comb_points {0};
 int adjpop_ray_detector_trees {1};
 int adjpop_ray_refinement {1};
 bool adjpop_ray_probe_check {false};
+bool adjpop_ray_comb_check {true};
 int adjpop_ray_allocation {0};
 vector<int> adjpop_detector_tallies;
 int legendre_to_tabular_points {C_NONE};
@@ -816,6 +817,9 @@ void read_settings_xml(pugi::xml_node root)
       if (check_for_node(node, "photoneutron_ray_probe_check"))
         adjpop_ray_probe_check =
           get_node_value_bool(node, "photoneutron_ray_probe_check");
+      if (check_for_node(node, "photoneutron_ray_comb_check"))
+        adjpop_ray_comb_check =
+          get_node_value_bool(node, "photoneutron_ray_comb_check");
       if (check_for_node(node, "photoneutron_ray_refinement")) {
         adjpop_ray_refinement =
           std::stoi(get_node_value(node, "photoneutron_ray_refinement"));

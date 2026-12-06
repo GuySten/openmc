@@ -168,6 +168,14 @@ class AdjointPopulations:
     ray_detector_neutron_energies : numpy.ndarray or None
         The detector trees' own photoneutron comb [eV] (None: they start at
         their ray root's energy)
+    ray_comb_check : bool
+        Whether every ray tree was also read with the coarse comb (every
+        other comb energy) for the convergence check
+    ray_weight_coarse : numpy.ndarray or None
+        As ray_weight, read with the coarse comb, if ray_comb_check
+    ray_weight_coarse_by_target : numpy.ndarray or None
+        As ray_weight_by_target, read with the coarse comb, if
+        ray_comb_check
     ray_detector_trees : int
         Detector trees per ray root
     ray_fission_weight : numpy.ndarray or None
@@ -190,10 +198,10 @@ class AdjointPopulations:
         The first category of the driver photoneutrons, the probes and the
         rays, and the number of categories. Categories 0 and 1 to 8 are
         prompt fission neutrons and the delayed groups.
-    detector_comb_offset : int or None
-        The first of the comb check's categories (one per probe bin and
-        energy of the comb the detector trees start on), which run to the
-        last category
+    detector_coarse_offset : int or None
+        The first of the ray lines' categories read with the coarse comb of
+        the comb check, which run to the last category (the last category
+        itself without the check)
     n_detector_histories : int
         Histories transported in detector trees
     detector_batch_values : dict of int to numpy.ndarray
@@ -305,6 +313,9 @@ class AdjointPopulations:
         self.ray_neutron_energies = None
         self.ray_detector_neutron_energies = None
         self.ray_detector_trees = 1
+        self.ray_comb_check = False
+        self.ray_weight_coarse = None
+        self.ray_weight_coarse_by_target = None
         self.ray_fission_weight = None
         self.ray_photon_energies = None
         self.ray_refinement = 1
@@ -321,10 +332,16 @@ class AdjointPopulations:
                 if 'ray_photon_energies' in group else self.probe_energies
             self.ray_refinement = int(group['ray_refinement'][()]) \
                 if 'ray_refinement' in group else 1
-            self.ray_weight_by_target = group['ray_weight'][()].reshape(
-                (self.n_batches, nn, len(self.ray_photon_energies),
-                 len(self.probe_targets), nd))
+            self.ray_comb_check = bool(group['ray_comb_check'][()]) \
+                if 'ray_comb_check' in group else False
+            rw = group['ray_weight'][()].reshape(
+                (self.n_batches, 2 if self.ray_comb_check else 1, nn,
+                 len(self.ray_photon_energies), len(self.probe_targets), nd))
+            self.ray_weight_by_target = rw[:, 0]
             self.ray_weight = self.ray_weight_by_target.sum(axis=3)
+            if self.ray_comb_check:
+                self.ray_weight_coarse_by_target = rw[:, 1]
+                self.ray_weight_coarse = rw[:, 1].sum(axis=3)
             self.ray_comb_weight = group['ray_comb_weight'][()].reshape(
                 (self.n_batches, nn, len(self.ray_neutron_energies), nd))
             self.ray_fission_weight = \
@@ -332,15 +349,14 @@ class AdjointPopulations:
 
         self.detector_source = None
         self.detector_categories = None
-        self.detector_comb_offset = None
+        self.detector_coarse_offset = None
         self.n_detector_histories = 0
         if 'detector_source' in group:
             cats = tuple(int(c) for c in group['detector_categories'][()])
             n_origin = int(group['detector_n_origin_bins'][()])
             self.detector_categories = cats
-            self.detector_comb_offset = \
-                int(group['detector_comb_offset'][()]) \
-                if 'detector_comb_offset' in group else cats[3]
+            self.detector_coarse_offset = \
+                int(group['detector_coarse_offset'][()])
             self.detector_source = group['detector_source'][()].reshape(
                 (self.n_batches, cats[3], n_origin))
             self.n_detector_histories = int(group['n_detector_histories'][()])
@@ -711,10 +727,12 @@ class AdjointPopulations:
         return tuple([_ratio(part[:, k], i_f) for k in range(part.shape[1])]
                      for part in self._probe_parts(j, d))
 
-    def _line_totals(self, j, d):
+    def _line_totals(self, j, d, coarse=False):
         """Direct plus scattered weight per batch at the trigger's lines: the
         ray lines, the probes' parts interpolated per batch from the probe
-        lines with the subdivision weights; the probe lines without rays."""
+        lines with the subdivision weights; the probe lines without rays.
+        With ``coarse``, the rays as read with the comb check's coarse
+        comb."""
         direct, scattered = self._probe_parts(j, d)
         if self.ray_weight is None or self.probe_n_labels == 2:
             return direct + scattered
@@ -726,7 +744,8 @@ class AdjointPopulations:
         k = i // r
         t = (i % r) / r
         k1 = np.minimum(k + 1, collided.shape[1] - 1)
-        return (self.ray_weight[:, j, :, d] + collided[:, k] * (1.0 - t) +
+        ray = self.ray_weight_coarse if coarse else self.ray_weight
+        return (ray[:, j, :, d] + collided[:, k] * (1.0 - t) +
                 collided[:, k1] * t)
 
     def ray_comb_importance(self, nuclide=None, depth=None):
@@ -759,34 +778,41 @@ class AdjointPopulations:
         return out
 
     def comb_check(self, nuclide=None, depth=None):
-        """Leave-one-out check of the rays' neutron comb for the importance:
-        at each interior comb energy, the importance a photoneutron started
-        there has (:meth:`ray_comb_importance`), predicted by linear
-        interpolation in lethargy from the two neighbouring comb energies,
-        over its own value. A deviation well outside its sigma means the
-        importance is not linear on the scale of two comb intervals. The
-        interpolation the rays make spans one interval, so its error is
-        roughly a quarter of the deviation where the importance is smooth.
+        """Convergence check of the rays' neutron comb for the importance.
+
+        Every ray tree is scored twice: with the comb's linear interpolation
+        and with that of a coarse comb, every other comb energy. Halving the
+        comb's spacing cuts the interpolation error about four times where
+        the importance is smooth, so the comb's own error is about a third
+        of the difference between the two readings (about a half at a kink,
+        such as a reaction threshold). Both readings come from the same
+        trees, so their difference is much less noisy than either.
+
+        Parameters
+        ----------
+        nuclide : str, optional
+            Fissioning-nuclide bin or probed reaction; pooled over the
+            fissioning-nuclide bins if None
+        depth : int, optional
+            Depth of the importance; n_generation if None
 
         Returns
         -------
         dict
-            'energy' (interior comb energies [eV]), 'deviation' (predicted
-            over measured minus one, uncertainties.UFloat) and 'z'
-            (deviation over its sigma)
+            'energy' (ray lines [eV]), 'difference' (importance per photon
+            of the line with the coarse comb over that with the comb, minus
+            one, uncertainties.UFloat), 'error' (the comb's estimated
+            relative error, difference / 3) and 'z' (difference over its
+            sigma). Lines without importance are left out.
         """
-        if self.ray_comb_weight is None:
-            raise ValueError('The calculation did not use ray probes.')
+        if not self.ray_comb_check:
+            raise ValueError('The calculation did not use the comb check.')
         d = self._depth(depth)
-        if nuclide is None:
-            n_f = len(self.probe_fission_nuclides)
-            c = self.ray_comb_weight[:, :n_f].sum(axis=1)
-        else:
-            c = self.ray_comb_weight[:, self._probe_bin(nuclide)]
-        # The fission neutrons' importance is common to every comb energy
-        # and cancels in the ratio
-        return _leave_one_out(self.ray_neutron_energies, c[:, :, d],
-                              c[:, :, 0])
+        bins = range(len(self.probe_fission_nuclides)) if nuclide is None \
+            else [self._probe_bin(nuclide)]
+        fine = sum(self._line_totals(j, d) for j in bins)
+        coarse = sum(self._line_totals(j, d, coarse=True) for j in bins)
+        return _two_comb(self.ray_photon_energies, fine, coarse)
 
     def probe_relative_error(self, nuclide=None, depth=None, floor=0.1):
         """Standard deviation of each line's importance (direct plus
@@ -1418,7 +1444,7 @@ class DetectorResponse:
         off_pn, off_probe, off_ray, n_cat = populations.detector_categories
         self._off_pn, self._off_probe, self._off_ray = off_pn, off_probe, off_ray
         self._n_cat = n_cat
-        self._off_comb = populations.detector_comb_offset
+        self._off_rayc = populations.detector_coarse_offset
 
     @property
     def n_batches(self):
@@ -1563,10 +1589,10 @@ class DetectorResponse:
         # [batch, line, target, label] and [batch, ray line, target]
         probe = v[:, self._off_probe:self._off_ray].reshape(
             self.n_batches, -1, K, T, 3)[:, j]
-        rays = self._off_comb > self._off_ray
+        rays = self._off_rayc > self._off_ray
         if rays:
             KR = len(pops.ray_photon_energies)
-            ray = v[:, self._off_ray:self._off_comb].reshape(
+            ray = v[:, self._off_ray:self._off_rayc].reshape(
                 self.n_batches, -1, KR, T)[:, j]
         ones = np.ones(self.n_batches)
         name = pops._probe_bin_names[j]
@@ -1636,76 +1662,68 @@ class DetectorResponse:
         return np.array([_delta(lambda a: a, [d[i]])
                          for i in range(energies.size)])
 
-    def _comb_batches(self, nuclide):
-        """Comb energies, and per batch the ray trees' summed reading and
-        source weight at each, pooled over origins and nuclide bins."""
+    def _line_totals(self, j, origin, coarse=False):
+        """Per batch, the reading at each ray line of probe bin j and an
+        origin: the rays' (read with the comb, or the coarse comb) plus the
+        probes' collided parts, interpolated from the probe lines."""
         pops = self._pops
-        if self._off_comb >= self._n_cat:
-            raise ValueError('The calculation did not use ray probes.')
-        E = pops.ray_detector_neutron_energies
-        if E is None:
-            E = pops.ray_neutron_energies
-        M = len(E)
-        if nuclide is None:
-            bins = range(len(pops.probe_fission_nuclides))
-        else:
-            bins = [pops._probe_bin(nuclide)]
-        num = np.zeros((self.n_batches, M))
-        den = np.zeros((self.n_batches, M))
-        for j in bins:
-            c = slice(self._off_comb + j * M, self._off_comb + (j + 1) * M)
-            s = self.source[:, c, :]
-            num += (self.values[:, c, :] * s).sum(axis=2)
-            den += s.sum(axis=2)
-        return np.asarray(E), num, den
-
-    def comb_reading(self, nuclide=None):
-        """Reading per unit weight of a detector tree started at each energy
-        of the comb the detector trees start on (the rays' comb, or the
-        detector trees' own), from the comb check's trees: every ray root
-        grows as many as its detector trees, at comb energies drawn
-        uniformly whatever its lines, so that every comb energy averages
-        over the same roots. Pooled over the origins and over the
-        fissioning-nuclide bins if none is named. With bins
-        selected (:meth:`AdjointPopulations.detector_response`), the
-        reading in those bins: the bins' readings add up to the whole
-        detector's.
-
-        Returns
-        -------
-        dict
-            'energy' (comb energies [eV]) and 'reading'
-            (uncertainties.UFloat, NaN where no tree started)
-        """
-        E, num, den = self._comb_batches(nuclide)
-        reading = np.array([
-            _ratio(num[:, m], den[:, m]) if den[:, m].any()
-            else ufloat(np.nan, np.nan) for m in range(E.size)])
-        return {'energy': E, 'reading': reading}
+        K, T = len(pops.probe_energies), len(pops.probe_targets)
+        KR = len(pops.ray_photon_energies)
+        nb = self.n_batches
+        v = self.values[:, :, origin]
+        probe = v[:, self._off_probe:self._off_ray].reshape(
+            nb, -1, K, T, 3)[:, j].sum(axis=2)
+        collided = probe[:, :, 1] + probe[:, :, 2]
+        lo, hi = (self._off_rayc, self._n_cat) if coarse else \
+            (self._off_ray, self._off_rayc)
+        ray = v[:, lo:hi].reshape(nb, -1, KR, T)[:, j].sum(axis=2)
+        r = pops.ray_refinement
+        i = np.arange(KR)
+        k = i // r
+        t = (i % r) / r
+        k1 = np.minimum(k + 1, K - 1)
+        return ray + collided[:, k] * (1.0 - t) + collided[:, k1] * t
 
     def comb_check(self, nuclide=None):
-        """Leave-one-out check of the neutron comb the ray roots' detector
-        trees start on (the rays' comb, or the detector trees' own): at each
-        interior comb energy, the reading per unit weight of the comb
-        check's trees started there (:meth:`comb_reading`), predicted by
-        linear interpolation in lethargy from the two neighbouring comb
-        energies, over its own value. A deviation well outside its sigma means the
-        reading is not linear on the scale of two comb intervals; the
-        interpolation the rays make spans one, so its error is roughly a
-        quarter of the deviation where the reading is smooth. With bins
-        selected (:meth:`AdjointPopulations.detector_response`), the check
-        is of the reading in those bins, e.g. one mesh element: the
-        reading's energy dependence, and so the comb it needs, can vary by
-        location.
+        """Convergence check of the neutron comb the ray roots' detector
+        trees start on (the rays' comb, or the detector trees' own), as
+        :meth:`AdjointPopulations.comb_check` checks the importance: the
+        reading per photon of each ray line with the comb's interpolation
+        and with a coarse comb's, every other comb energy, from the same
+        trees. The comb's own error is about a third of their difference
+        (a half at a kink). With bins selected
+        (:meth:`AdjointPopulations.detector_response`), the check is of the
+        reading in those bins, e.g. one mesh element: the reading's energy
+        dependence, and so the comb it needs, can vary by location.
+
+        Parameters
+        ----------
+        nuclide : str, optional
+            Fissioning-nuclide bin or probed reaction; the fissioning-nuclide
+            bins mixed by their fission weight if None
 
         Returns
         -------
         dict
-            'energy' (interior comb energies [eV]), 'deviation' (predicted
-            over measured minus one, uncertainties.UFloat) and 'z'
-            (deviation over its sigma)
+            As :meth:`AdjointPopulations.comb_check`
         """
-        return _leave_one_out(*self._comb_batches(nuclide))
+        pops = self._pops
+        if not pops.ray_comb_check or self._off_rayc >= self._n_cat:
+            raise ValueError('The calculation did not use the comb check.')
+        KR, T = len(pops.ray_photon_energies), len(pops.probe_targets)
+        bins = range(len(pops.probe_fission_nuclides)) if nuclide is None \
+            else [pops._probe_bin(nuclide)]
+        fine = coarse = 0.0
+        for j in bins:
+            for o in range(self.n_origins):
+                # the weight that emits the bin's lines at the origin
+                w = self.source[:, self._off_ray + j * KR * T, o].mean()
+                if w > 0.0:
+                    fine = fine + w * self._line_totals(j, o)
+                    coarse = coarse + w * self._line_totals(j, o, True)
+        if np.isscalar(fine):
+            raise ValueError('The detector trees have no ray source.')
+        return _two_comb(pops.ray_photon_energies, fine, coarse)
 
     def direct_share(self, target, k_shutdown, energies=None, reading=None,
                      cross_sections=None):
@@ -1813,31 +1831,21 @@ def _detector_direct_batches(resp, target, energies, cross_sections):
     return energies, out
 
 
-def _leave_one_out(energies, num, den):
-    """Leave-one-out check of linear interpolation in lethargy over a comb:
-    each interior energy's value (mean num / mean den over the batches,
-    [batch, energy]) predicted from its two neighbours, over the value
-    itself, minus one, with a delta-method sigma. Energies whose value or
-    neighbours' have no weight are skipped."""
+def _two_comb(energies, fine, coarse):
+    """The two-comb check from per-batch values at each line, [batch, line],
+    read with a comb and with its coarse comb."""
     E = np.asarray(energies, float)
-    x = np.log(E)
-    ok = np.asarray(den, float).any(axis=0) & np.asarray(num, float).any(axis=0)
-    energy, dev = [], []
-    for m in range(1, E.size - 1):
-        if not (ok[m - 1] and ok[m] and ok[m + 1]):
+    energy, diff = [], []
+    for i in range(E.size):
+        if not fine[:, i].any():
             continue
-        t = (x[m] - x[m - 1]) / (x[m + 1] - x[m - 1])
-
-        def f(a, b, c, d, e, g, t=t):
-            return ((1.0 - t) * a / b + t * e / g) / (c / d) - 1.0
-
-        cols = [num[:, m - 1], den[:, m - 1], num[:, m], den[:, m],
-                num[:, m + 1], den[:, m + 1]]
-        energy.append(E[m])
-        dev.append(_delta(f, cols))
-    dev = np.array(dev)
-    z = np.array([d.n / d.s if d.s > 0 else np.nan for d in dev])
-    return {'energy': np.array(energy), 'deviation': dev, 'z': z}
+        energy.append(E[i])
+        diff.append(_delta(lambda a, c: c / a - 1.0,
+                           [fine[:, i], coarse[:, i]]))
+    diff = np.array(diff)
+    z = np.array([x.n / x.s if x.s > 0 else np.nan for x in diff])
+    return {'energy': np.array(energy), 'difference': diff,
+            'error': diff / 3.0, 'z': z}
 
 
 def _delta(fn, columns, extra=()):

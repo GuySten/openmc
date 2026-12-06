@@ -88,7 +88,8 @@ def test_settings_roundtrip(run_in_tmpdir):
     s.adjoint_populations = {'n_generation': 2,
                              'detector_tallies': [tally, 9],
                              'photoneutron_ray_detector_comb_points': 20,
-                             'photoneutron_ray_detector_trees': 4}
+                             'photoneutron_ray_detector_trees': 4,
+                             'photoneutron_ray_comb_check': False}
     assert s.adjoint_populations['detector_tallies'] == [7, 9]
     s.export_to_xml()
     assert openmc.Settings.from_xml().adjoint_populations == \
@@ -187,17 +188,19 @@ def test_ray_trees_match_probe_trees(detector_comb, run_in_tmpdir):
         det_comb = pops.ray_detector_neutron_energies
         n_trees = pops.ray_detector_trees
 
-    # The leave-one-out comb checks: one entry per interior comb energy
-    # with trees, a finite deviation and sigma
+    # The two-comb checks of the importance and the reading: one entry per
+    # ray line with photoneutrons, a finite difference and sigma
     with openmc.StatePoint(sp_path) as sp:
         pops = sp.adjoint_populations
         response = pops.detector_response(sp.get_tally(name='detector'))
         checks = [pops.comb_check(), response.comb_check()]
-    for check, grid in zip(checks, (comb, det_comb if det_comb is not None
-                                    else comb)):
-        assert set(check['energy']) <= set(grid[1:-1])
+        lines = pops.ray_photon_energies
+    for check in checks:
         assert len(check['energy']) > 0
-        assert all(np.isfinite(d.n) and d.s > 0 for d in check['deviation'])
+        assert set(check['energy']) <= set(lines)
+        assert all(np.isfinite(d.n) and d.s > 0 for d in check['difference'])
+        for d, e in zip(check['difference'], check['error']):
+            assert e.n == pytest.approx(d.n / 3.0)
 
     points = detector_comb.get('photoneutron_ray_detector_comb_points')
     assert n_trees == detector_comb.get('photoneutron_ray_detector_trees', 1)
@@ -521,10 +524,9 @@ def test_photon_importance_by_target(run_in_tmpdir):
     assert pops.probe_targets == ['H2', 'other']
     K, KR, T = len(pops.probe_energies), len(pops.ray_photon_energies), 2
     assert off_ray - off_probe == K * T * 3
-    M = len(pops.ray_neutron_energies)
-    off_comb = pops.detector_comb_offset
-    assert off_comb - off_ray == KR * T
-    assert n_cat - off_comb == M
+    off_coarse = pops.detector_coarse_offset
+    assert off_coarse - off_ray == KR * T
+    assert n_cat - off_coarse == KR * T
 
     by_target = response.photon_importance({'H2': heavy_water})
     single = response.photon_importance(heavy_water)
@@ -551,10 +553,9 @@ def test_probe_reactions_grow_detector_trees(run_in_tmpdir):
         off_pn, off_probe, off_ray, n_cat = pops.detector_categories
     K, KR = len(pops.probe_energies), len(pops.ray_photon_energies)
     assert off_ray - off_probe == 2 * K * 3
-    M = len(pops.ray_neutron_energies)
-    off_comb = pops.detector_comb_offset
-    assert off_comb - off_ray == 2 * KR
-    assert n_cat - off_comb == 2 * M
+    off_coarse = pops.detector_coarse_offset
+    assert off_coarse - off_ray == 2 * KR
+    assert n_cat - off_coarse == 2 * KR
 
     # Every line of a bin is emitted with the bin's weight: the fission
     # bin's with its fission weight, the reaction's with its reaction weight
@@ -635,29 +636,41 @@ def test_direct_share(run_in_tmpdir):
         response.direct_share(heavy_water, 1.0)
 
 
-def test_leave_one_out_is_exact_for_linear_lethargy():
-    """A value linear in lethargy is predicted exactly by its neighbours;
-    one with a kink at an energy is not, there alone."""
-    from openmc.adjoint_populations import _leave_one_out
-    rng = np.random.default_rng(1)
-    E = np.geomspace(1.0e3, 1.0e7, 6)
-    den = rng.uniform(1.0, 2.0, (20, E.size))
-    line = 2.0 + 0.1 * np.log(E)
-    check = _leave_one_out(E, den * line, den)
-    np.testing.assert_allclose(check['energy'], E[1:-1])
-    assert all(abs(d.n) < 1e-12 for d in check['deviation'])
+def test_comb_check_vanishes_on_two_point_comb(run_in_tmpdir):
+    """The coarse comb of a two-point comb is the comb itself, so the two
+    readings of every ray line are the same, for the importance and the
+    detector alike. Without the check there are no coarse categories."""
+    model, det, _ = detector_model(photoneutrons=True)
+    model.settings.adjoint_populations['photoneutron_ray_comb_points'] = 2
+    sp_path = model.run(**run_kwargs())
+    with openmc.StatePoint(sp_path) as sp:
+        pops = sp.adjoint_populations
+        response = pops.detector_response(sp.get_tally(name='detector'))
+        checks = [pops.comb_check(), response.comb_check()]
+        np.testing.assert_allclose(pops.ray_weight_coarse, pops.ray_weight,
+                                   rtol=1e-12)
+    for check in checks:
+        assert len(check['energy']) > 0
+        assert all(abs(d.n) < 1e-9 for d in check['difference'])
 
-    kinked = line.copy()
-    kinked[3] *= 0.8
-    dev = _leave_one_out(E, den * kinked, den)['deviation']
-    assert dev[2].n == pytest.approx(1.0 / 0.8 - 1.0, rel=1e-9)
-    assert abs(dev[0].n) < 1e-12
+    model.settings.adjoint_populations['photoneutron_ray_comb_check'] = False
+    sp_path = model.run(**run_kwargs())
+    with openmc.StatePoint(sp_path) as sp:
+        pops = sp.adjoint_populations
+        response = pops.detector_response(sp.get_tally(name='detector'))
+        assert not pops.ray_comb_check
+        assert pops.ray_weight_coarse is None
+        assert pops.detector_coarse_offset == pops.detector_categories[3]
+        with pytest.raises(ValueError):
+            pops.comb_check()
+        with pytest.raises(ValueError):
+            response.comb_check()
 
 
-def test_comb_reading_by_mesh_bin(run_in_tmpdir):
-    """With a mesh on the detector tally, the ray trees' comb readings of
-    the mesh elements add up to the whole detector's, and every element
-    with a reading can be comb-checked on its own."""
+def test_comb_check_by_mesh_bin(run_in_tmpdir):
+    """With a mesh on the detector tally, the coarse-comb readings of the
+    mesh elements add up to the whole detector's as the comb's do, and
+    every element with a reading can be comb-checked on its own."""
     model, det, _ = detector_model(photoneutrons=True)
     mesh = openmc.RegularMesh()
     mesh.lower_left = (-16.0, -16.0, -16.0)
@@ -669,21 +682,15 @@ def test_comb_reading_by_mesh_bin(run_in_tmpdir):
     with openmc.StatePoint(sp_path) as sp:
         pops = sp.adjoint_populations
         tally = sp.get_tally(name='detector')
-        whole = pops.detector_response(tally).comb_reading()
-        parts = [pops.detector_response(
-            tally, bins={openmc.MeshFilter: i}).comb_reading()
-            for i in range(2)]
-        checks = [pops.detector_response(
-            tally, bins={openmc.MeshFilter: i}).comb_check()
-            for i in range(2)]
+        whole = pops.detector_response(tally)
+        parts = [pops.detector_response(tally, bins={openmc.MeshFilter: i})
+                 for i in range(2)]
+        checks = [p.comb_check() for p in parts]
 
-    total = np.array([w.n for w in whole['reading']])
-    summed = sum(np.array([r.n for r in p['reading']]) for p in parts)
-    ok = np.isfinite(total)
-    assert ok.any()
-    np.testing.assert_allclose(summed[ok], total[ok], rtol=1e-9)
-    for p in parts:
-        assert all(r.n > 0.0 for r in p['reading'][ok])
+    for coarse in (False, True):
+        total = whole._line_totals(0, 0, coarse)
+        summed = sum(p._line_totals(0, 0, coarse) for p in parts)
+        np.testing.assert_allclose(summed, total, rtol=1e-9, atol=1e-300)
     for check in checks:
         assert len(check['energy']) > 0
-        assert all(np.isfinite(d.n) for d in check['deviation'])
+        assert all(np.isfinite(d.n) for d in check['difference'])

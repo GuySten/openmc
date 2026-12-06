@@ -190,6 +190,8 @@ def test_photoneutron_targets(be_d2o_model, run_in_tmpdir):
         assert pops.probe_targets == ['Be9', 'H2', 'other']
         pw = pops.probe_weight_by_target
         rw = pops.ray_weight_by_target
+        # the dataset holds the comb check's coarse copy after the comb's
+        rw_file = np.stack([rw, pops.ray_weight_coarse_by_target], axis=1)
         np.testing.assert_allclose(pops.probe_weight, pw.sum(axis=3))
         lines = pops.probe_energies
         ray_lines = pops.ray_photon_energies
@@ -198,7 +200,7 @@ def test_photoneutron_targets(be_d2o_model, run_in_tmpdir):
     np.testing.assert_allclose(
         pw.sum(axis=3).ravel(), plain['probe_weight'], rtol=1e-9, atol=0)
     np.testing.assert_allclose(
-        rw.sum(axis=3).ravel(), plain['ray_weight'], rtol=1e-9, atol=0)
+        rw_file.sum(axis=4).ravel(), plain['ray_weight'], rtol=1e-9, atol=0)
     # Below the D(gamma,n) threshold no deuteron photoneutron, at any depth
     below = lines < 2.2246e6
     assert not pw[:, :, below, 1].any()

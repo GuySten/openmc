@@ -240,6 +240,14 @@ class Settings:
         :photoneutron_ray_probe_check: With rays on, keep the probes'
             uncollided photoneutrons as well (probe label 0), to check the
             rays against them; they enter no result (bool, default False).
+        :photoneutron_ray_comb_check: Check the neutron combs' convergence
+            (bool, default True): every ray tree is also scored with the
+            factors of a coarse comb, every other comb energy, so that the
+            reading and importance of each ray line come out with both combs
+            from the same trees. Their difference estimates the comb's
+            interpolation error
+            (:meth:`openmc.AdjointPopulations.comb_check`,
+            :meth:`openmc.DetectorResponse.comb_check`).
         :photoneutron_ray_fraction: Rays per generation, as a fraction of
             the particles (float, default 1.0); a fission event may be split
             into several.
@@ -1345,6 +1353,7 @@ class Settings:
                             'photoneutron_ray_detector_trees',
                             'photoneutron_ray_refinement',
                             'photoneutron_ray_probe_check',
+                            'photoneutron_ray_comb_check',
                             'detector_tallies'))
             if key == 'n_generation':
                 cv.check_type('adjoint populations n_generation', value,
@@ -2896,9 +2905,11 @@ class Settings:
             if text is not None:
                 value['photoneutron_ray_neutron_energies'] = [
                     float(x) for x in text.split()]
-            text = get_text(elem, 'photoneutron_ray_probe_check')
-            if text is not None:
-                value['photoneutron_ray_probe_check'] = text in ('true', '1')
+            for key in ('photoneutron_ray_probe_check',
+                        'photoneutron_ray_comb_check'):
+                text = get_text(elem, key)
+                if text is not None:
+                    value[key] = text in ('true', '1')
             text = get_text(elem, 'photoneutron_ray_allocation')
             if text is not None:
                 value['photoneutron_ray_allocation'] = text.strip()

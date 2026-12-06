@@ -192,10 +192,11 @@ sub-elements:
     came out up to 8 % high and a detector reading 12 % high at a line
     whose photoneutrons fell between them; 28 points brought the reading
     within 1 %, at the same run time but with about twice the noise per
-    line. Use 20 to 30 points. The importance at each comb energy, from
-    which the interpolation can be judged, is given by
-    :meth:`openmc.AdjointPopulations.ray_comb_importance`. Turns on ray
-    probes, as an alternative to ``photoneutron_ray_neutron_energies``.
+    line. Use 20 to 30 points, and check them with
+    ``photoneutron_ray_comb_check``. The importance at each comb energy is
+    given by :meth:`openmc.AdjointPopulations.ray_comb_importance`. Turns
+    on ray probes, as an alternative to
+    ``photoneutron_ray_neutron_energies``.
 
     *Default*: none
 
@@ -219,6 +220,22 @@ sub-elements:
     ``photoneutron_ray_detector_comb_points``, they use the rays' comb.
 
     *Default*: 1
+
+  :photoneutron_ray_comb_check:
+    Whether to check the neutron combs' convergence. Every ray tree, for
+    the importance and for a detector, is then also scored with the line
+    factors of a coarse comb, every other energy of its comb (and the
+    last), and its energy is drawn from an even mixture of the two combs'
+    weights. Each ray line's importance and detector reading so come out
+    with both combs from the same trees, at no extra trees. Halving the
+    spacing cuts linear interpolation's error about four times where the
+    function is smooth, so the comb's own error is about a third of the
+    difference, about a half at a kink such as a threshold
+    (:meth:`openmc.AdjointPopulations.comb_check`,
+    :meth:`openmc.DetectorResponse.comb_check`). The detector tallies get
+    a second set of ray-line bins.
+
+    *Default*: true
 
   :photoneutron_ray_refinement:
     The rays' photon lines are the probe lines with every interval

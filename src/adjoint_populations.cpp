@@ -129,6 +129,10 @@ vector<double> ray_lines;
 vector<double> ray_comb;
 // The detector trees' own comb (empty: they use ray_comb), set by init()
 vector<double> det_comb;
+// The coarse combs of the convergence check: every other energy of the comb
+// and its last, with their indices on the comb
+vector<double> ray_comb_c, det_comb_c;
+vector<int> ray_comb_ci, det_comb_ci;
 int n_ray_lines()
 {
   return static_cast<int>(ray_lines.size());
@@ -136,11 +140,6 @@ int n_ray_lines()
 int n_comb()
 {
   return static_cast<int>(ray_comb.size());
-}
-//! Energies of the comb the detector trees of ray roots start on
-int n_det_comb()
-{
-  return det_comb.empty() ? n_comb() : static_cast<int>(det_comb.size());
 }
 bool rays_on()
 {
@@ -151,11 +150,24 @@ bool rays_requested()
   return !settings::adjpop_ray_neutron_energies.empty() ||
          settings::adjpop_ray_comb_points > 0;
 }
-//! Ray scores: per line (probe bin x line x photoneutron target) and per
-//! comb energy (probe bin x comb energy), each by depth
+//! The two-comb convergence check: every ray tree is also scored with the
+//! factors of a coarse comb, every other energy of its comb
+bool comb_check_on()
+{
+  return rays_on() && settings::adjpop_ray_comb_check;
+}
+int n_ray_copies()
+{
+  return comb_check_on() ? 2 : 1;
+}
+//! Ray scores: per line (copy x probe bin x line x photoneutron target, the
+//! second copy the coarse comb's) and per comb energy (probe bin x comb
+//! energy), each by depth
 int n_ray_line_bins()
 {
-  return rays_on() ? n_pbins() * n_ray_lines() * n_targets() * n_depth() : 0;
+  return rays_on() ? n_ray_copies() * n_pbins() * n_ray_lines() *
+                       n_targets() * n_depth()
+                   : 0;
 }
 int n_ray_comb_bins()
 {
@@ -277,7 +289,7 @@ int det_off_pn {0};        // first driver-photoneutron category
 int det_n_pn {0};          // driver-photoneutron categories
 int det_off_probe {0};     // first probe category
 int det_off_ray {0};       // first ray category
-int det_off_comb {0};      // first ray comb-energy category
+int det_off_rayc {0};      // first ray category of the coarse comb
 int n_det_cat {0};         // categories
 // This generation's source weight per category and origin bin, over the
 // whole run, divided by the tallies' normalization: a score is divided by it
@@ -299,6 +311,9 @@ struct DetectorTree {
   int cat {-1};
   int origin_bin {0};
   const vector<double>* factor {nullptr};
+  //! The coarse comb's factors, scored from category cat_c on
+  int cat_c {-1};
+  const vector<double>* factor_c {nullptr};
 };
 vector<DetectorTree> thread_det;
 // The fission event of the probe photon being transported on each thread
@@ -554,6 +569,7 @@ struct DetectorRoot {
   int cat;
   int origin_bin;
   vector<double> factor;
+  vector<double> factor_c; //!< the coarse comb's factors, if any
   double ww_scale {0.0}; //!< weight-window scale, 0 without weight windows
 };
 
@@ -566,6 +582,8 @@ void run_detector_tree(const DetectorRoot& d)
   state.cat = d.cat;
   state.origin_bin = d.origin_bin;
   state.factor = d.factor.empty() ? nullptr : &d.factor;
+  state.factor_c = d.factor_c.empty() ? nullptr : &d.factor_c;
+  state.cat_c = d.cat + det_off_rayc - det_off_ray;
   const int64_t n =
     grow_tree(d.root, d.w, combine_ids({d.root.seed_id, 909}), d.ww_scale);
   state = DetectorTree {};
@@ -707,11 +725,13 @@ struct RayRoot {
   Root root;
   int nbin;
   vector<double> factor;
+  vector<double> factor_c; //!< the coarse comb's factors (comb check)
   //! The detector trees' roots, on the detector comb, each with its factors
   //! per unit raw weight of the ray root (empty: the detector tree is the
   //! ray root's own)
   vector<Root> det_root;
   vector<vector<double>> det_factor;
+  vector<vector<double>> det_factor_c;
   vector<double> det_wratio; //!< detector tree's weight over the ray root's
 };
 
@@ -1069,6 +1089,38 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
   const int Md = static_cast<int>(det_comb.size());
   vector<double> wcd(static_cast<size_t>(K) * Md, 0.0);
   vector<double> wtd(static_cast<size_t>(K) * T * Md, 0.0);
+  // The coarse combs' hat weights, on the indices of the full combs
+  const bool chk = comb_check_on();
+  vector<double> wcc, wtc, wcdc, wtdc;
+  if (chk) {
+    wcc.assign(wc.size(), 0.0);
+    wtc.assign(wt.size(), 0.0);
+    wcdc.assign(wcd.size(), 0.0);
+    wtdc.assign(wtd.size(), 0.0);
+  }
+  // Spread a weight a over a comb's two energies about E, and over the
+  // coarse comb's (index ci on the full comb), into a line's (wl) and its
+  // target's (wg) hat weights
+  auto spread = [](const vector<double>& comb, double E, double a, double* wl,
+                  double* wg) {
+    int j0;
+    double w0;
+    comb_weights(comb, E, j0, w0);
+    wl[j0] += a * w0;
+    wl[j0 + 1] += a * (1.0 - w0);
+    wg[j0] += a * w0;
+    wg[j0 + 1] += a * (1.0 - w0);
+  };
+  auto spread_c = [](const vector<double>& comb, const vector<int>& ci,
+                    double E, double a, double* wl, double* wg) {
+    int j0;
+    double w0;
+    comb_weights(comb, E, j0, w0);
+    wl[ci[j0]] += a * w0;
+    wl[ci[j0 + 1]] += a * (1.0 - w0);
+    wg[ci[j0]] += a * w0;
+    wg[ci[j0 + 1]] += a * (1.0 - w0);
+  };
   for (int k = 0; k < K; ++k) {
     if (!(pk[k] > 0.0))
       continue;
@@ -1085,32 +1137,34 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
       for (int q = 0; q < nr; ++q) {
         if (!(dens[q] > 0.0))
           continue;
-        fsum += c.share * dens[q];
-        int j0;
-        double w0;
-        comb_weights(ray_comb, E_lab[q], j0, w0);
-        wc[static_cast<size_t>(k) * M + j0] += c.share * dens[q] * w0;
-        wc[static_cast<size_t>(k) * M + j0 + 1] +=
-          c.share * dens[q] * (1.0 - w0);
-        wt[kt + j0] += c.share * dens[q] * w0;
-        wt[kt + j0 + 1] += c.share * dens[q] * (1.0 - w0);
+        const double a = c.share * dens[q];
+        fsum += a;
+        const size_t kl = static_cast<size_t>(k) * M;
+        spread(ray_comb, E_lab[q], a, &wc[kl], &wt[kt]);
+        if (chk)
+          spread_c(ray_comb_c, ray_comb_ci, E_lab[q], a, &wcc[kl], &wtc[kt]);
         if (Md > 0) {
-          comb_weights(det_comb, E_lab[q], j0, w0);
           const size_t kd = static_cast<size_t>(k) * Md;
           const size_t ktd = (static_cast<size_t>(k) * T + c.target) * Md;
-          wcd[kd + j0] += c.share * dens[q] * w0;
-          wcd[kd + j0 + 1] += c.share * dens[q] * (1.0 - w0);
-          wtd[ktd + j0] += c.share * dens[q] * w0;
-          wtd[ktd + j0 + 1] += c.share * dens[q] * (1.0 - w0);
+          spread(det_comb, E_lab[q], a, &wcd[kd], &wtd[ktd]);
+          if (chk)
+            spread_c(
+              det_comb_c, det_comb_ci, E_lab[q], a, &wcdc[kd], &wtdc[ktd]);
         }
       }
     }
     if (!(ssum > 0.0) || !(fsum > 0.0))
       continue;
-    for (int j = 0; j < M; ++j)
+    for (int j = 0; j < M; ++j) {
       wc[static_cast<size_t>(k) * M + j] /= fsum;
-    for (int j = 0; j < Md; ++j)
+      if (chk)
+        wcc[static_cast<size_t>(k) * M + j] /= fsum;
+    }
+    for (int j = 0; j < Md; ++j) {
       wcd[static_cast<size_t>(k) * Md + j] /= fsum;
+      if (chk)
+        wcdc[static_cast<size_t>(k) * Md + j] /= fsum;
+    }
     fk[k] = fsum / ssum;
     sk[k] = ssum;
   }
@@ -1121,7 +1175,10 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
   // drawn from an even mixture of the lines' comb weights taken by their
   // share of the ray and taken equally, so that a line that makes few
   // photoneutrons still gets trees of its own. Each line's factor divides by
-  // the probability of the energy drawn, so every line stays unbiased.
+  // the probability of the energy drawn, so every line stays unbiased. With
+  // the comb check, the energy is drawn from an even mixture of the comb's
+  // and the coarse comb's hat weights, so that a tree serves both; each
+  // line then has a factor for either comb, the coarse one scored apart.
   vector<double> b(K, 0.0);
   double bsum = 0.0;
   int n_live = 0;
@@ -1138,8 +1195,10 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
     if (!(b[k] > 0.0))
       continue;
     const double share = 0.5 * b[k] / bsum + 0.5 / n_live;
-    for (int j = 0; j < M; ++j)
-      q[j] += share * wc[static_cast<size_t>(k) * M + j];
+    for (int j = 0; j < M; ++j) {
+      const size_t i = static_cast<size_t>(k) * M + j;
+      q[j] += share * (chk ? 0.5 * (wc[i] + wcc[i]) : wc[i]);
+    }
   }
   double qs = 0.0;
   for (int j = 0; j < M; ++j)
@@ -1159,22 +1218,30 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
   // b_k wc_k(jc) = w Ysum 2 / psum (p_k / s_k) sum_c share_c dens_c comb_c(jc),
   // with p_k / s_k = exp(-tau_k). Each target's factor takes its own
   // channels' part of that sum, so the targets' factors add up to the line's.
+  // The root's weight R is the mean factor over the lines (and combs).
   out.factor.assign(static_cast<size_t>(K) * T, 0.0);
+  out.factor_c.assign(chk ? static_cast<size_t>(K) * T : 0, 0.0);
   double R = 0.0;
   for (int k = 0; k < K; ++k) {
     if (!(b[k] > 0.0) || !(sk[k] > 0.0))
       continue;
     const double a = w_ray * Ysum * 2.0 / psum * pk[k] / sk[k] / qj;
     for (int t = 0; t < T; ++t) {
-      const double f = a * wt[(static_cast<size_t>(k) * T + t) * M + jc];
-      out.factor[static_cast<size_t>(k) * T + t] = f;
-      R += f;
+      const size_t kt = static_cast<size_t>(k) * T + t;
+      out.factor[kt] = a * wt[kt * M + jc];
+      R += out.factor[kt];
+      if (chk) {
+        out.factor_c[kt] = a * wtc[kt * M + jc];
+        R += out.factor_c[kt];
+      }
     }
   }
-  R /= K;
+  R /= K * n_ray_copies();
   if (!(R > 0.0))
     return false;
   for (auto& a : out.factor)
+    a /= R;
+  for (auto& a : out.factor_c)
     a /= R;
   out.nbin = f.pbin;
   Root& r = out.root;
@@ -1196,6 +1263,7 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
   // that its factors average one as the root's do.
   out.det_root.clear();
   out.det_factor.clear();
+  out.det_factor_c.clear();
   out.det_wratio.clear();
   if (Md > 0) {
     vector<double> qd(Md, 0.0);
@@ -1203,8 +1271,10 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
       if (!(b[k] > 0.0))
         continue;
       const double share = 0.5 * b[k] / bsum + 0.5 / n_live;
-      for (int j = 0; j < Md; ++j)
-        qd[j] += share * wcd[static_cast<size_t>(k) * Md + j];
+      for (int j = 0; j < Md; ++j) {
+        const size_t i = static_cast<size_t>(k) * Md + j;
+        qd[j] += share * (chk ? 0.5 * (wcd[i] + wcdc[i]) : wcd[i]);
+      }
     }
     double qds = 0.0;
     for (int j = 0; j < Md; ++j)
@@ -1223,6 +1293,7 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
       if (!(pj > 0.0))
         continue;
       vector<double> fac(static_cast<size_t>(K) * T, 0.0);
+      vector<double> facc(chk ? fac.size() : 0, 0.0);
       double Rd = 0.0;
       for (int k = 0; k < K; ++k) {
         if (!(b[k] > 0.0) || !(sk[k] > 0.0))
@@ -1232,12 +1303,18 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
           const size_t kt = static_cast<size_t>(k) * T + t;
           fac[kt] = a * wtd[kt * Md + jd];
           Rd += fac[kt];
+          if (chk) {
+            facc[kt] = a * wtdc[kt * Md + jd];
+            Rd += facc[kt];
+          }
         }
       }
-      Rd /= K;
+      Rd /= K * n_ray_copies();
       if (!(Rd > 0.0))
         continue;
       for (auto& x : fac)
+        x /= Rd;
+      for (auto& x : facc)
         x /= Rd;
       Root rd = r;
       rd.E = det_comb[jd];
@@ -1245,6 +1322,7 @@ bool cast_ray(const FissionRecord& f, double w_ray, int64_t sid, RayRoot& out,
       rd.seed_id = combine_ids({sid, 607, i});
       out.det_root.push_back(rd);
       out.det_factor.push_back(std::move(fac));
+      out.det_factor_c.push_back(std::move(facc));
       out.det_wratio.push_back(Rd / R);
     }
   }
@@ -1348,6 +1426,19 @@ void run_one_ray_tree(const RayRoot& rr, double w)
         continue;
       const size_t base =
         lines + ((static_cast<size_t>(rr.nbin) * K + k) * T + g) * nd;
+      for (size_t d = 0; d < nd; ++d)
+        thread_rw[base + d] += buf[d] * a;
+    }
+  }
+  // The coarse comb's copy of the lines
+  if (!rr.factor_c.empty()) {
+    const size_t off =
+      lines + static_cast<size_t>(n_pbins()) * K * T * nd;
+    for (size_t kt = 0; kt < rr.factor_c.size(); ++kt) {
+      const double a = rr.factor_c[kt];
+      if (a == 0.0)
+        continue;
+      const size_t base = off + (static_cast<size_t>(rr.nbin) * K * T + kt) * nd;
       for (size_t d = 0; d < nd; ++d)
         thread_rw[base + d] += buf[d] * a;
     }
@@ -1565,6 +1656,22 @@ void init()
       det_comb = build_comb(settings::adjpop_ray_detector_comb_points);
     else if (settings::adjpop_ray_detector_trees > 1)
       det_comb = ray_comb;
+    // The coarse combs: every other energy, and the last
+    auto coarse = [](const vector<double>& c, vector<double>& cc,
+                    vector<int>& ci) {
+      cc.clear();
+      ci.clear();
+      const int M = static_cast<int>(c.size());
+      for (int j = 0; j < M; j += 2)
+        ci.push_back(j);
+      if (ci.back() != M - 1)
+        ci.push_back(M - 1);
+      for (int j : ci)
+        cc.push_back(c[j]);
+    };
+    coarse(ray_comb, ray_comb_c, ray_comb_ci);
+    if (!det_comb.empty())
+      coarse(det_comb, det_comb_c, det_comb_ci);
   }
   ray_cast_target.assign(n_pbins(), 0.0);
   ray_root_target.assign(n_pbins(), 0.0);
@@ -1621,12 +1728,10 @@ void init()
   det_off_pn = N_TAG;
   det_off_probe = det_off_pn + det_n_pn;
   det_off_ray = det_off_probe + n_probe_bins();
-  // After the ray lines, one category per probe bin and energy of the comb
-  // the detector trees start on: the reading per unit weight of the comb
-  // check's trees started there, for checking the comb's interpolation
-  det_off_comb =
-    det_off_ray + (rays_on() ? n_pbins() * n_ray_lines() * n_targets() : 0);
-  n_det_cat = det_off_comb + (rays_on() ? n_pbins() * n_det_comb() : 0);
+  // With the comb check, the ray lines again, read with the coarse comb
+  const int n_ray_cat = rays_on() ? n_pbins() * n_ray_lines() * n_targets() : 0;
+  det_off_rayc = det_off_ray + n_ray_cat;
+  n_det_cat = det_off_rayc + (comb_check_on() ? n_ray_cat : 0);
   for (auto& f : model::tally_filters)
     if (auto* g = dynamic_cast<AdjointRootFilter*>(f.get()))
       g->set_n_bins(n_det_cat * n_det_mesh);
@@ -2030,7 +2135,6 @@ void run_shadow_pass()
   // every fission site, fission event and photoneutron of the generation,
   // not just the roots that survive, so that it is known before any tree
   // grows and every tree's score can be divided by its bin's
-  double det_norm = 1.0;
   if (detectors_on()) {
     const int nm = n_det_mesh;
     vector<double> s(det_source.size(), 0.0);
@@ -2070,8 +2174,11 @@ void run_shadow_pass()
               add(det_off_probe + ((nb * K + k) * T + t) * N_PROBE_LABEL + l, b,
                 wf);
       if (rays_on())
-        for (int k = 0; k < KR * T; ++k)
+        for (int k = 0; k < KR * T; ++k) {
           add(det_off_ray + nb * KR * T + k, b, wf);
+          if (comb_check_on())
+            add(det_off_rayc + nb * KR * T + k, b, wf);
+        }
     }
     for (const auto& r : photo)
       add(detector_category(r), origin_bin(r.origin), r.wgt);
@@ -2091,7 +2198,6 @@ void run_shadow_pass()
       norm = static_cast<double>(simulation::work_per_rank);
     for (auto& v : det_source)
       v /= norm;
-    det_norm = norm;
   }
 
   // The surviving roots of all three populations
@@ -2132,10 +2238,11 @@ void run_shadow_pass()
   // with the same weight
   vector<DetectorRoot> det_roots;
   auto add_detector_root = [&](const Root& r, double w, int cat,
-                             const vector<double>& factor) {
+                             const vector<double>& factor,
+                             const vector<double>& factor_c = {}) {
     const int b = origin_bin(r.origin);
     if (cat >= 0 && b >= 0)
-      det_roots.push_back({r, w, cat, b, factor, 0.0});
+      det_roots.push_back({r, w, cat, b, factor, factor_c, 0.0});
   };
   if (detectors_on())
     for (const auto& rw : roots)
@@ -2327,32 +2434,13 @@ void run_shadow_pass()
       for (const auto& g : grow) {
         const auto& rr = rroots[g.first];
         if (det_comb.empty()) {
-          add_detector_root(
-            rr.root, g.second, detector_category(rr.root), rr.factor);
+          add_detector_root(rr.root, g.second, detector_category(rr.root),
+            rr.factor, rr.factor_c);
         } else {
           for (size_t i = 0; i < rr.det_root.size(); ++i)
             add_detector_root(rr.det_root[i], g.second * rr.det_wratio[i],
-              detector_category(rr.det_root[i]), rr.det_factor[i]);
-        }
-        // The comb check's trees, as many as the root's detector trees:
-        // at comb energies drawn uniformly (stratified), whatever the
-        // root's lines, so that every comb energy's reading averages over
-        // the same roots and differs from its neighbours' only by the
-        // energy. They score only their comb energy's category.
-        const vector<double>& comb = det_comb.empty() ? ray_comb : det_comb;
-        const int Mc = static_cast<int>(comb.size());
-        const int nc =
-          det_comb.empty() ? 1 : settings::adjpop_ray_detector_trees;
-        uint64_t s =
-          init_seed(combine_ids({rr.root.seed_id, 608}), STREAM_TRACKING);
-        const double u0 = prn(&s);
-        for (int i = 0; i < nc; ++i) {
-          const int j = std::min(static_cast<int>((u0 + i) / nc * Mc), Mc - 1);
-          Root rc = rr.root;
-          rc.E = comb[j];
-          rc.seed_id = combine_ids({rr.root.seed_id, 609, i});
-          add_detector_root(
-            rc, g.second / nc, det_off_comb + rr.nbin * Mc + j, {});
+              detector_category(rr.det_root[i]), rr.det_factor[i],
+              rr.det_factor_c[i]);
         }
       }
     const auto n_grow = static_cast<int64_t>(grow.size());
@@ -2394,26 +2482,6 @@ void run_shadow_pass()
         if (centre[i] > 0.0)
           d.ww_scale = sum[d.cat] / count[d.cat];
       }
-    }
-
-    // The comb-energy categories' source: the weight of the trees that start
-    // there, known only now that they are drawn
-    if (rays_on()) {
-      const int nm = n_det_mesh;
-      const size_t i0 = static_cast<size_t>(det_off_comb) * nm;
-      vector<double> sc(det_source.size() - i0, 0.0);
-      for (const auto& d : det_roots)
-        if (d.cat >= det_off_comb)
-          sc[static_cast<size_t>(d.cat) * nm + d.origin_bin - i0] += d.w;
-      for (size_t i = 0; i < sc.size(); ++i)
-        batch_ds[i0 + i] += sc[i];
-#ifdef OPENMC_MPI
-      if (settings::reduce_tallies && mpi::n_procs > 1)
-        MPI_Allreduce(MPI_IN_PLACE, sc.data(), static_cast<int>(sc.size()),
-          MPI_DOUBLE, MPI_SUM, mpi::intracomm);
-#endif
-      for (size_t i = 0; i < sc.size(); ++i)
-        det_source[i0 + i] = sc[i] / det_norm;
     }
 
     auto saved_grid = model::time_grid;
@@ -2636,7 +2704,8 @@ double probe_trigger_ratio(int& worst_bin, double& worst_energy)
           v += probe_sum(jb, k + 1) * t;
         if (rays_on())
           for (size_t g = 0; g < T; ++g)
-            v += batches_rw[((jb * KR + i) * T + g) * nd + L];
+            v += batches_rw[static_cast<size_t>(b) * n_ray_line_bins() +
+                            ((j * KR + i) * T + g) * nd + L];
         x[b] = v;
         mx += v;
       }
@@ -2782,8 +2851,10 @@ void write_results(hid_t file_id)
     }
     write_dataset(group, "ray_photon_energies", ray_lines);
     write_dataset(group, "ray_refinement", settings::adjpop_ray_refinement);
-    // [batch][probe bin][line][target][depth]: uncollided photoneutron
-    // importance
+    write_dataset(group, "ray_comb_check", static_cast<int>(comb_check_on()));
+    // [batch][comb][probe bin][line][target][depth]: uncollided photoneutron
+    // importance, read with the comb and, with the comb check, the coarse
+    // comb
     write_dataset(group, "ray_weight", batches_rw);
     // [batch][probe bin][comb energy][depth]: the trees by comb energy
     write_dataset(group, "ray_comb_weight", batches_rj);
@@ -2810,7 +2881,7 @@ void write_results(hid_t file_id)
     // the number of categories
     vector<int> cats {det_off_pn, det_off_probe, det_off_ray, n_det_cat};
     write_dataset(group, "detector_categories", cats);
-    write_dataset(group, "detector_comb_offset", det_off_comb);
+    write_dataset(group, "detector_coarse_offset", det_off_rayc);
     write_dataset(group, "n_detector_histories", n_detector_histories);
     // [batch][filter bin][nuclide][score] of each detector tally
     if (settings::reduce_tallies) {
@@ -2977,6 +3048,8 @@ void read_results(hid_t file_id)
       check(read_vector("ray_detector_neutron_energies") == det_comb &&
             nt == settings::adjpop_ray_detector_trees);
     }
+    check(object_exists(group, "ray_comb_check") &&
+          (read_int("ray_comb_check") != 0) == comb_check_on());
     rw = read_batches("ray_weight", batch_rw);
     rj = read_batches("ray_comb_weight", batch_rj);
     rf = read_batches("ray_fission_weight", batch_rf);
@@ -3025,10 +3098,15 @@ void detector_bins(FilterMatch& match)
     }
   };
   if (d.factor) {
-    // A ray tree is every ray line's, each with its factor
+    // A ray tree is every ray line's, each with its factor, and with the
+    // comb check every line's again with the coarse comb's
     for (int k = 0; k < static_cast<int>(d.factor->size()); ++k)
       if ((*d.factor)[k] != 0.0)
         add(d.cat + k, (*d.factor)[k]);
+    if (d.factor_c)
+      for (int k = 0; k < static_cast<int>(d.factor_c->size()); ++k)
+        if ((*d.factor_c)[k] != 0.0)
+          add(d.cat_c + k, (*d.factor_c)[k]);
   } else {
     add(d.cat, 1.0);
   }
@@ -3054,16 +3132,14 @@ std::string detector_bin_label(int bin)
     const int line = (kt / T) % std::max(n_lines(), 1);
     label = fmt::format("probe bin {} line {} target {} label {}",
       (kt / T) / std::max(n_lines(), 1), line, kt % T, i % N_PROBE_LABEL);
-  } else if (cat < det_off_comb) {
-    const int i = cat - det_off_ray;
-    const int T = n_targets();
-    label = fmt::format("ray bin {} line {} target {}",
-      (i / T) / std::max(n_ray_lines(), 1),
-      (i / T) % std::max(n_ray_lines(), 1), i % T);
   } else {
-    const int i = cat - det_off_comb;
-    const int M = std::max(n_det_comb(), 1);
-    label = fmt::format("ray bin {} comb energy {}", i / M, i % M);
+    const bool coarse = cat >= det_off_rayc;
+    const int i = cat - (coarse ? det_off_rayc : det_off_ray);
+    const int T = n_targets();
+    label = fmt::format("ray bin {} line {} target {}{}",
+      (i / T) / std::max(n_ray_lines(), 1),
+      (i / T) % std::max(n_ray_lines(), 1), i % T,
+      coarse ? " (coarse comb)" : "");
   }
   if (det_mesh != C_NONE)
     label += ", origin " + model::meshes[det_mesh]->bin_label(b);

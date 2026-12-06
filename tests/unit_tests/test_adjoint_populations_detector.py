@@ -393,6 +393,51 @@ def test_photon_importance_at_lines(run_in_tmpdir):
         assert folded.n == pytest.approx(expected, rel=1e-9)
         assert folded.s > 0.0
 
+    # The export: per bin, the origin-mixed response on its grid, which
+    # sums over the bins to the direct response per photon at a fission
+    response.export_photon_importance('direct.h5', heavy_water)
+    with h5py.File('direct.h5', 'r') as f:
+        assert f.attrs['filetype'] == b'photon_importance'
+        assert f.attrs['source'] == b'detector_response'
+        names = [n.decode() for n in f.attrs['nuclides']]
+        np.testing.assert_array_equal(f['fission_importance'][()],
+                                      np.ones(response.n_batches))
+        np.testing.assert_allclose(f['fission_reading'][()],
+                                   response._fission_reading_batches())
+        assert f.attrs['fission_neutrons_per_fission'] == pytest.approx(
+            pops.fission_neutrons_per_fission)
+        tables = {n: (f[f'nuclides/{n}/energy'][()],
+                      f[f'nuclides/{n}/batch_numerator'][()],
+                      f[f'nuclides/{n}/importance'][()],
+                      f[f'nuclides/{n}/fission_weight'][()],
+                      f[f'nuclides/{n}/'].attrs['fission_fraction'])
+                  for n in names}
+    w = response.fission_weights()
+    for j, n in enumerate(pops.probe_fission_nuclides):
+        if n not in tables:
+            assert not w[j].any()
+            continue
+        energy, num, mean, fw, frac = tables[n]
+        assert frac == pytest.approx(w[j].sum())
+        np.testing.assert_allclose(num.mean(axis=0), mean)
+        np.testing.assert_array_equal(fw, pops.probe_fission_weight[:, j])
+        # at its grid points, the response to one photon of a bin's
+        # fission, mixed over the origins
+        for i in range(0, energy.size, max(1, energy.size // 5)):
+            exact = sum(
+                w[j, o] * response.photon_importance(
+                    heavy_water, nuclide=n, origin=o).fold_batches(
+                        [energy[i]], [1.0])
+                for o in range(response.n_origins) if w[j, o] > 0.0)
+            np.testing.assert_allclose(num[:, i], exact, rtol=1e-9)
+    # with one bin, the tables are the direct response per photon
+    if len(names) == 1:
+        energy = tables[names[0]][0][::5]
+        _, exact = openmc.adjoint_populations._detector_direct_batches(
+            response, heavy_water, energy, None)
+        np.testing.assert_allclose(
+            tables[names[0]][1][:, ::5], exact.T, rtol=1e-9)
+
 
 def test_restart_with_rays(run_in_tmpdir):
     """A restarted run with ray probes, a detector comb and several

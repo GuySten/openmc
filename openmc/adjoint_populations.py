@@ -1639,6 +1639,104 @@ class DetectorResponse:
         r = self._fission_reading_batches()
         return self._mean(r[:, None])[0]
 
+    def _direct_tables(self, target, rtol=0.01, floor=1.0e-3, e_max=None,
+                       cross_sections=None):
+        """Per fissioning-nuclide bin: (energy grid, per-batch numerators
+        [batch, energy], share of the fissions), the response to a photon
+        born at a fission of the bin mixed over the origins by their
+        fission weight; the threshold is that of the lowest table."""
+        pops = self._pops
+        w = self.fission_weights()
+        tables, threshold = {}, np.inf
+        for j, name in enumerate(pops.probe_fission_nuclides):
+            parts = [(w[j, o], self.photon_importance(
+                          target, nuclide=name, origin=o, rtol=rtol,
+                          floor=floor, e_max=e_max,
+                          cross_sections=cross_sections))
+                     for o in range(self.n_origins) if w[j, o] > 0.0]
+            if not parts:
+                continue
+            thr = min(P.threshold for _, P in parts)
+            threshold = min(threshold, thr)
+            grid = np.unique(np.concatenate([P.energy for _, P in parts]))
+            grid = grid[grid > thr]
+            num = sum(wo * P._batch_numerators(grid) for wo, P in parts)
+            tables[name] = (grid, num, float(w[j].sum()))
+        if not tables:
+            raise ValueError('The detector trees have no probe source.')
+        return tables, threshold
+
+    def export_photon_importance(self, path, target, rtol=0.01,
+                                 floor=1.0e-3, e_max=None,
+                                 cross_sections=None):
+        """Write the detector's response to a photon born at a fission, as
+        a photon importance file (the format of
+        :meth:`AdjointPopulations.export_photon_importance`), for folding
+        with delayed-photon sources outside OpenMC (e.g. glowup).
+
+        Each fissioning-nuclide bin's table, ``nuclides/<name>``, holds the
+        direct detector reading of one photon's photoneutrons (before any
+        fission), mixed over the origin elements by their fission weight
+        (:meth:`fission_weights`) and carrying the bin's share of the
+        fissions as ``fission_fraction``, with its per-batch numerators.
+        ``fission_importance`` is one in every batch, so a fold of a
+        delayed-photon source per fission of each bin gives the direct
+        reading per fission of the run. The file adds, at the root, the
+        attributes ``source`` ('detector_response') and
+        ``fission_neutrons_per_fission`` (nu, to turn a reading per fission
+        into one per fission neutron) and the dataset ``fission_reading``
+        [batch], the reading of one generation of fission neutrons per
+        fission neutron (:meth:`fission_reading`), paired with the tables
+        batch by batch. ``depth`` is 0 and there are no delayed-importance,
+        lifetime or reaction datasets.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            File to write
+        target, cross_sections
+            As for :meth:`photon_importance`
+        rtol, floor, e_max
+            As for :meth:`photon_importance`
+
+        """
+        import h5py
+        from openmc import __version__
+        pops = self._pops
+        tables, threshold = self._direct_tables(
+            target, rtol=rtol, floor=floor, e_max=e_max,
+            cross_sections=cross_sections)
+        nb = self.n_batches
+        fw = pops.probe_fission_weight
+        index = {n: j for j, n in enumerate(pops.probe_fission_nuclides)}
+        keff = getattr(pops.keff, 'nominal_value', pops.keff)
+        with h5py.File(path, 'w') as f:
+            f.attrs['filetype'] = np.bytes_('photon_importance')
+            f.attrs['version'] = np.array([1, 1])
+            f.attrs['openmc_version'] = np.bytes_(__version__)
+            f.attrs['source'] = np.bytes_('detector_response')
+            f.attrs['nuclides'] = np.array([n.encode() for n in tables])
+            f.attrs['depth'] = 0
+            f.attrs['n_batches'] = nb
+            f.attrs['keff'] = keff
+            f.attrs['threshold'] = threshold
+            f.attrs['rtol'] = rtol
+            f.attrs['floor'] = floor
+            f['fission_importance'] = np.ones(nb)
+            if pops._batch_particles is not None:
+                f.attrs['fission_neutrons_per_fission'] = \
+                    pops.fission_neutrons_per_fission
+                f['fission_reading'] = self._fission_reading_batches()
+            for name, (grid, num, frac) in tables.items():
+                g = f.create_group(f'nuclides/{name}')
+                g['energy'] = grid
+                g['importance'] = num.mean(axis=0)
+                g['std_dev'] = num.std(axis=0, ddof=1) / np.sqrt(nb) \
+                    if nb > 1 else np.full(grid.size, np.nan)
+                g['batch_numerator'] = num
+                g['fission_weight'] = fw[:, index[name]]
+                g.attrs['fission_fraction'] = frac
+
     def direct_response(self, target, energies, cross_sections=None):
         """Direct detector reading per photon born at a fission: the
         reading of its photoneutrons before any fission, mixed over the

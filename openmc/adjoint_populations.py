@@ -71,7 +71,7 @@ class AdjointPopulations:
     ----------
     group : h5py.Group
         The ``adjoint_populations`` group of a statepoint file
-    keff : float
+    keff : float or uncertainties.UFloat
         Combined estimate of k of the calculation
     n_particles : int, optional
         Particles per generation, by which the detector signal is normalized
@@ -99,6 +99,8 @@ class AdjointPopulations:
         First depth whose tree neutrons collided branchlessly
     keff : float
         k used to form the ratios
+    keff_std_dev : float or None
+        Its standard deviation, if keff was given with one
     weight : numpy.ndarray
         Summed root-importance weight, indexed [batch, class, tag, depth]
     weight_t0 : numpy.ndarray
@@ -235,7 +237,9 @@ class AdjointPopulations:
         self.raw_weight_last_generation = \
             group['raw_weight_last_generation'][()]
         self.n_histories = int(group['n_histories'][()])
-        self.keff = float(keff)
+        self.keff = float(getattr(keff, 'nominal_value', keff))
+        self.keff_std_dev = float(keff.std_dev) \
+            if hasattr(keff, 'std_dev') else None
 
         self.photoneutron_energy_bins = None
         self.photoneutron_energy_variable = None
@@ -777,7 +781,7 @@ class AdjointPopulations:
             out.append(_double_ratio(c[:, m, d], c[:, m, 0], w[:, d], w[:, 0]))
         return out
 
-    def comb_check(self, nuclide=None, depth=None):
+    def comb_check(self, nuclide=None, depth=None, tol=0.01):
         """Convergence check of the rays' neutron comb for the importance.
 
         Every ray tree is scored twice: with the comb's linear interpolation
@@ -795,6 +799,8 @@ class AdjointPopulations:
             fissioning-nuclide bins if None
         depth : int, optional
             Depth of the importance; n_generation if None
+        tol : float
+            Tolerated relative error of the comb, for the verdicts
 
         Returns
         -------
@@ -802,8 +808,12 @@ class AdjointPopulations:
             'energy' (ray lines [eV]), 'difference' (importance per photon
             of the line with the coarse comb over that with the comb, minus
             one, uncertainties.UFloat), 'error' (the comb's estimated
-            relative error, difference / 3) and 'z' (difference over its
-            sigma). Lines without importance are left out.
+            relative error, difference / 3), 'z' (difference over its
+            sigma), 'verdict' per line and 'overall'. A line FAILs if its
+            error is significant (\|z\| > 3) and above tol, is
+            'inconclusive' if the error's sigma alone is above tol, and
+            passes otherwise; 'overall' is the worst (inconclusive without
+            lines). Lines without importance are left out.
         """
         if not self.ray_comb_check:
             raise ValueError('The calculation did not use the comb check.')
@@ -812,7 +822,7 @@ class AdjointPopulations:
             else [self._probe_bin(nuclide)]
         fine = sum(self._line_totals(j, d) for j in bins)
         coarse = sum(self._line_totals(j, d, coarse=True) for j in bins)
-        return _two_comb(self.ray_photon_energies, fine, coarse)
+        return _two_comb(self.ray_photon_energies, fine, coarse, tol)
 
     def probe_relative_error(self, nuclide=None, depth=None, floor=0.1):
         """Standard deviation of each line's importance (direct plus
@@ -1349,18 +1359,71 @@ class AdjointPopulations:
         values = values.reshape([self.n_batches] + shape)
         i_root = [isinstance(f, openmc.AdjointRootFilter)
                   for f in tally.filters].index(True)
+        selection = []
         for key, sel in (bins or {}).items():
             j = self._filter_index(tally, key)
             if j == i_root:
                 raise ValueError('The AdjointRootFilter bins are the result; '
                                  'select only other filters.')
             mask = self._bin_mask(tally.filters[j], sel)
+            selection.append((tally.filters[j], mask))
             values = np.compress(mask, values, axis=j + 1)
             shape[j] = int(mask.sum())
         values = np.moveaxis(values, i_root + 1, 1)
         values = values.reshape(self.n_batches, shape[i_root], -1).sum(axis=2)
         return DetectorResponse(
-            values.reshape(self.detector_source.shape), self)
+            values.reshape(self.detector_source.shape), self, tally=tally,
+            selection=selection)
+
+    def detector_responses(self, tally, skip_empty=True, **kwargs):
+        """The detector response of every bin of a detector tally's binned
+        filters (those with more than one bin, other than the
+        AdjointRootFilter), e.g. every mesh element, for a map of the
+        direct share.
+
+        Parameters
+        ----------
+        tally : openmc.Tally
+            A detector tally read from the same statepoint
+        skip_empty : bool
+            Leave out bins without any response (no detector there)
+        **kwargs
+            score and nuclide, as for :meth:`detector_response`
+
+        Yields
+        ------
+        openmc.DetectorResponse
+            With :attr:`DetectorResponse.labels` naming its bin: for a
+            :class:`openmc.MeshFilter` the indices 'i', 'j', 'k' and the
+            centroid 'x', 'y', 'z'; for another filter, its class name and
+            the bin. Nothing if the tally has no binned filter.
+
+        """
+        import itertools
+        import openmc
+        fs = [f for f in tally.filters if f.num_bins > 1 and
+              not isinstance(f, openmc.AdjointRootFilter)]
+        if not fs:
+            return
+        for idx in itertools.product(*(range(f.num_bins) for f in fs)):
+            labels = {}
+            for f, i in zip(fs, idx):
+                if isinstance(f, openmc.MeshFilter):
+                    ijk = np.unravel_index(i, f.mesh.dimension, order='F')
+                    labels.update(zip('ijk', (int(n) for n in ijk)))
+                    xyz = f.mesh.centroids[ijk]
+                    labels.update(zip('xyz', (float(round(c, 6))
+                                              for c in xyz)))
+                else:
+                    b = f.bins[i]
+                    labels[type(f).__name__] = b.tolist() \
+                        if isinstance(b, np.ndarray) else b
+            resp = self.detector_response(tally, bins=dict(zip(fs, idx)),
+                                          **kwargs)
+            if skip_empty and not resp.values.any():
+                continue
+            resp.labels = labels
+            yield resp
 
     @staticmethod
     def _filter_index(tally, key):
@@ -1434,10 +1497,17 @@ class DetectorResponse:
         Response per unit source weight, [batch, category, origin]
     source : numpy.ndarray
         Source weight per generation, [batch, category, origin]
+    tally : openmc.Tally or None
+        The detector tally it was read from
+    selection : list of (openmc.Filter, numpy.ndarray)
+        The selected bins: each filter of the tally with a bin mask
+    labels : dict
+        Names of the selected bin, from
+        :meth:`AdjointPopulations.detector_responses`
 
     """
 
-    def __init__(self, values, populations):
+    def __init__(self, values, populations, tally=None, selection=()):
         self.values = np.asarray(values, float)
         self._pops = populations
         self.source = populations.detector_source
@@ -1445,6 +1515,9 @@ class DetectorResponse:
         self._off_pn, self._off_probe, self._off_ray = off_pn, off_probe, off_ray
         self._n_cat = n_cat
         self._off_rayc = populations.detector_coarse_offset
+        self.tally = tally
+        self.selection = list(selection)
+        self.labels = {}
 
     @property
     def n_batches(self):
@@ -1625,19 +1698,42 @@ class DetectorResponse:
         s = (self.values * self.source).sum(axis=2) / n
         return s[:, :self._off_pn].sum(axis=1)
 
-    def fission_reading(self):
+    def fission_reading(self, tally=None):
         """Reading of one generation of fission neutrons (prompt and
         delayed) per fission neutron of the run, r: the detector trees'
         steady-state signal of the fission neutrons, as an ordinary tally
         of the same detector gives it, normalized like the tallies.
+
+        Parameters
+        ----------
+        tally : openmc.Tally, optional
+            An ordinary tally of the same detector to read r from instead
+            (usually less noisy): restricted to the response's selected
+            bins, each matched to the tally's equal filter (same type and
+            bins, and mesh), and summed over the rest, nuclides and scores
+            included
 
         Returns
         -------
         uncertainties.UFloat
 
         """
-        r = self._fission_reading_batches()
-        return self._mean(r[:, None])[0]
+        if tally is None:
+            r = self._fission_reading_batches()
+            return self._mean(r[:, None])[0]
+        shape = [f.num_bins for f in tally.filters] + [-1]
+        m = np.asarray(tally.mean).reshape(shape)
+        v = (np.asarray(tally.std_dev) ** 2).reshape(shape)
+        for f, mask in self.selection:
+            k = next((k for k, g in enumerate(tally.filters) if g == f),
+                     None)
+            if k is None:
+                raise ValueError(
+                    f'Tally {tally.id} has no filter equal to the selected '
+                    f'{type(f).__name__} (same type and bins).')
+            m = np.compress(mask, m, axis=k)
+            v = np.compress(mask, v, axis=k)
+        return ufloat(float(m.sum()), float(np.sqrt(v.sum())))
 
     def _direct_tables(self, target, rtol=0.01, floor=1.0e-3, e_max=None,
                        cross_sections=None):
@@ -1668,7 +1764,7 @@ class DetectorResponse:
 
     def export_photon_importance(self, path, target, rtol=0.01,
                                  floor=1.0e-3, e_max=None,
-                                 cross_sections=None):
+                                 cross_sections=None, reading=None):
         """Write the detector's response to a photon born at a fission, as
         a photon importance file (the format of
         :meth:`AdjointPopulations.export_photon_importance`), for folding
@@ -1688,7 +1784,11 @@ class DetectorResponse:
         [batch], the reading of one generation of fission neutrons per
         fission neutron (:meth:`fission_reading`), paired with the tables
         batch by batch. ``depth`` is 0 and there are no delayed-importance,
-        lifetime or reaction datasets.
+        lifetime or reaction datasets. ``keff_std_dev`` is the run's keff
+        standard deviation, when known; ``labels`` (JSON) names the
+        response's bin (:attr:`labels`); a ``reading`` given here is written
+        as the attributes ``reading`` and ``reading_std_dev``, to use instead
+        of ``fission_reading``.
 
         Parameters
         ----------
@@ -1698,8 +1798,12 @@ class DetectorResponse:
             As for :meth:`photon_importance`
         rtol, floor, e_max
             As for :meth:`photon_importance`
+        reading : float or uncertainties.UFloat, optional
+            r from elsewhere, e.g. ``self.fission_reading(tally)`` of an
+            ordinary tally
 
         """
+        import json
         import h5py
         from openmc import __version__
         pops = self._pops
@@ -1719,6 +1823,13 @@ class DetectorResponse:
             f.attrs['depth'] = 0
             f.attrs['n_batches'] = nb
             f.attrs['keff'] = keff
+            if pops.keff_std_dev is not None:
+                f.attrs['keff_std_dev'] = pops.keff_std_dev
+            f.attrs['labels'] = np.bytes_(json.dumps(self.labels))
+            if reading is not None:
+                f.attrs['reading'] = getattr(reading, 'nominal_value',
+                                             reading)
+                f.attrs['reading_std_dev'] = getattr(reading, 'std_dev', 0.0)
             f.attrs['threshold'] = threshold
             f.attrs['rtol'] = rtol
             f.attrs['floor'] = floor
@@ -1782,7 +1893,7 @@ class DetectorResponse:
         k1 = np.minimum(k + 1, K - 1)
         return ray + collided[:, k] * (1.0 - t) + collided[:, k1] * t
 
-    def comb_check(self, nuclide=None):
+    def comb_check(self, nuclide=None, tol=0.01):
         """Convergence check of the neutron comb the ray roots' detector
         trees start on (the rays' comb, or the detector trees' own), as
         :meth:`AdjointPopulations.comb_check` checks the importance: the
@@ -1799,6 +1910,8 @@ class DetectorResponse:
         nuclide : str, optional
             Fissioning-nuclide bin or probed reaction; the fissioning-nuclide
             bins mixed by their fission weight if None
+        tol : float
+            Tolerated relative error of the comb, for the verdicts
 
         Returns
         -------
@@ -1821,7 +1934,7 @@ class DetectorResponse:
                     coarse = coarse + w * self._line_totals(j, o, True)
         if np.isscalar(fine):
             raise ValueError('The detector trees have no ray source.')
-        return _two_comb(pops.ray_photon_energies, fine, coarse)
+        return _two_comb(pops.ray_photon_energies, fine, coarse, tol)
 
     def direct_share(self, target, k_shutdown, energies=None, reading=None,
                      cross_sections=None, k_operating=None):
@@ -1862,7 +1975,8 @@ class DetectorResponse:
             propagated
         k_operating : float or uncertainties.UFloat or 'run', optional
             The model's k of the operating state, which is critical in fact
-            ('run': this run's k). None takes k_shutdown as it is.
+            ('run': this run's k, with its standard deviation when
+            known). None takes k_shutdown as it is.
         energies : float or Iterable of float, optional
             Photon energies [eV]; the probe lines if None
         reading : float or uncertainties.UFloat, optional
@@ -1880,7 +1994,8 @@ class DetectorResponse:
         if isinstance(k_operating, str):
             if k_operating != 'run':
                 raise ValueError("k_operating must be a number or 'run'.")
-            k_operating = pops.keff
+            k_operating = pops.keff if pops.keff_std_dev is None else \
+                ufloat(pops.keff, pops.keff_std_dev)
         ks = (float(getattr(k_shutdown, 'n', k_shutdown)),
               float(getattr(k_shutdown, 's', 0.0)))
         ko = (1.0, 0.0) if k_operating is None else \
@@ -1954,9 +2069,9 @@ def _detector_direct_batches(resp, target, energies, cross_sections):
     return energies, out
 
 
-def _two_comb(energies, fine, coarse):
+def _two_comb(energies, fine, coarse, tol=0.01):
     """The two-comb check from per-batch values at each line, [batch, line],
-    read with a comb and with its coarse comb."""
+    read with a comb and with its coarse comb, with a verdict per line."""
     E = np.asarray(energies, float)
     energy, diff = [], []
     for i in range(E.size):
@@ -1967,8 +2082,15 @@ def _two_comb(energies, fine, coarse):
                            [fine[:, i], coarse[:, i]]))
     diff = np.array(diff)
     z = np.array([x.n / x.s if x.s > 0 else np.nan for x in diff])
+    verdict = np.array(
+        ['FAIL' if abs(zi) > 3.0 and abs(x.n) / 3.0 > tol else
+         'inconclusive' if not x.s / 3.0 <= tol else 'pass'
+         for x, zi in zip(diff, z)], dtype=object)
+    overall = 'FAIL' if 'FAIL' in verdict else 'inconclusive' \
+        if 'inconclusive' in verdict or verdict.size == 0 else 'pass'
     return {'energy': np.array(energy), 'difference': diff,
-            'error': diff / 3.0, 'z': z}
+            'error': diff / 3.0, 'z': z, 'verdict': verdict,
+            'overall': overall}
 
 
 def _delta(fn, columns, extra=()):

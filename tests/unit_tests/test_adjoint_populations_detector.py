@@ -1,12 +1,14 @@
 """Detector trees of the adjoint side populations: depth-0 trees grown from
 the roots, scoring detector tallies binned by AdjointRootFilter."""
 
+import json
 import shutil
 
 import h5py
 import numpy as np
 import openmc
 import pytest
+from uncertainties import ufloat
 
 from tests.regression_tests import config
 
@@ -469,10 +471,32 @@ def test_detector_response_bins(run_in_tmpdir):
     split filter add up to the whole, and a mask selects like indices."""
     model, det, analog = detector_model()
     det.filters.insert(1, openmc.EnergyFilter([0.0, 0.625, 20.0e6]))
+    analog.filters.append(openmc.EnergyFilter([0.0, 0.625, 20.0e6]))
     sp_path = model.run(**run_kwargs())
     with openmc.StatePoint(sp_path) as sp:
         tally = sp.get_tally(name='detector')
+        plain = sp.get_tally(name='analog')
         pops = sp.adjoint_populations
+        assert pops.keff_std_dev == pytest.approx(sp.keff.s)
+
+        # every energy bin, labeled, and its ordinary-tally reading
+        each = list(pops.detector_responses(tally))
+        assert [r.labels for r in each] == [
+            {'EnergyFilter': [0.0, 0.625]},
+            {'EnergyFilter': [0.625, 20.0e6]}]
+        np.testing.assert_allclose(sum(r.values for r in each),
+                                   pops.detector_response(tally).values)
+        for i, r in enumerate(each):
+            reading = r.fission_reading(plain)
+            assert reading.n == pytest.approx(plain.mean.ravel()[i])
+            assert reading.s == pytest.approx(plain.std_dev.ravel()[i])
+        whole = pops.detector_response(tally).fission_reading(plain)
+        assert whole.n == pytest.approx(plain.mean.sum())
+        plain.filters = [plain.filters[0],
+                         openmc.EnergyFilter([0.0, 1.0, 20.0e6])]
+        with pytest.raises(ValueError):
+            each[0].fission_reading(plain)
+
         whole = pops.detector_response(tally).values
         thermal = pops.detector_response(
             tally, bins={openmc.EnergyFilter: 0}).values
@@ -722,6 +746,8 @@ def test_comb_check_vanishes_on_two_point_comb(run_in_tmpdir):
     for check in checks:
         assert len(check['energy']) > 0
         assert all(abs(d.n) < 1e-9 for d in check['difference'])
+        assert check['overall'] == 'pass'
+        assert list(check['verdict']) == ['pass'] * len(check['energy'])
 
     model.settings.adjoint_populations['photoneutron_ray_comb_check'] = False
     sp_path = model.run(**run_kwargs())
@@ -756,6 +782,21 @@ def test_comb_check_by_mesh_bin(run_in_tmpdir):
         parts = [pops.detector_response(tally, bins={openmc.MeshFilter: i})
                  for i in range(2)]
         checks = [p.comb_check() for p in parts]
+        each = list(pops.detector_responses(tally, skip_empty=False))
+        assert [r.labels for r in each] == [
+            {'i': 0, 'j': 0, 'k': 0, 'x': -8.0, 'y': 0.0, 'z': 0.0},
+            {'i': 1, 'j': 0, 'k': 0, 'x': 8.0, 'y': 0.0, 'z': 0.0}]
+        for p, r in zip(parts, each):
+            np.testing.assert_array_equal(r.values, p.values)
+
+        # the bin's labels, keff's sigma and a given reading in the export
+        each[1].export_photon_importance(
+            'det.h5', model.materials[1], reading=ufloat(2.0e-3, 1.0e-4))
+        with h5py.File('det.h5') as f:
+            assert json.loads(f.attrs['labels']) == each[1].labels
+            assert f.attrs['keff_std_dev'] == pytest.approx(sp.keff.s)
+            assert f.attrs['reading'] == 2.0e-3
+            assert f.attrs['reading_std_dev'] == 1.0e-4
 
     for coarse in (False, True):
         total = whole._line_totals(0, 0, coarse)
@@ -764,3 +805,22 @@ def test_comb_check_by_mesh_bin(run_in_tmpdir):
     for check in checks:
         assert len(check['energy']) > 0
         assert all(np.isfinite(d.n) for d in check['difference'])
+
+
+def test_two_comb_verdicts():
+    """A line FAILs on a significant error above the tolerance, is
+    inconclusive when the error's sigma alone is above it, and passes
+    otherwise; the overall verdict is the worst."""
+    from openmc.adjoint_populations import _two_comb
+    rng = np.random.default_rng(1)
+    fine = np.ones((40, 3)) + rng.normal(0.0, 1.0e-4, (40, 3))
+    coarse = fine.copy()
+    coarse[:, 0] *= 1.0 + 0.003         # error 0.1 %: pass
+    coarse[:, 1] *= 1.0 + 0.09          # error 3 %, significant: FAIL
+    coarse[:, 2] *= 1.0 + rng.normal(0.0, 0.5, 40)  # noisy: inconclusive
+    check = _two_comb([1.0, 2.0, 3.0], fine, coarse, tol=0.01)
+    assert list(check['verdict']) == ['pass', 'FAIL', 'inconclusive']
+    assert check['overall'] == 'FAIL'
+    check = _two_comb([1.0, 3.0], fine[:, [0, 2]], coarse[:, [0, 2]])
+    assert check['overall'] == 'inconclusive'
+    assert _two_comb([1.0], fine[:, :1], coarse[:, :1])['overall'] == 'pass'

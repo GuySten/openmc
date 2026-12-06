@@ -71,6 +71,12 @@ photons :math:`S_r(E)` of what it makes, per atom made, add
              **importance**, [batch, energy].
            - **fission_weight** (*double[]*) -- Collision estimate of the bin's
              fissions in each batch.
+           - **comb_error** (*double[]*) -- Only if the run used the ray
+             comb check (``ray_comb_check``): the comb's estimated relative
+             error of **importance** on **energy**, signed (**importance** is
+             about the true value times one plus it), a third of the
+             coarse-to-fine comb difference interpolated from the ray lines.
+             A detector response's file has it for the reading per line.
 
 **/reactions/<label>/**, one per probed reaction (e.g. ``Al27(n,gamma)``),
 listed in the root attribute **reactions** (*char[][]*):
@@ -83,8 +89,9 @@ listed in the root attribute **reactions** (*char[][]*):
                and **branching_ratio** were written from a depletion chain,
                else 'none' (no chain was given, or it lacks the reaction).
 
-:Datasets: - **energy**, **importance**, **std_dev**, **batch_numerator** --
-             As for a nuclide bin, per reaction at the reaction's sites.
+:Datasets: - **energy**, **importance**, **std_dev**, **batch_numerator**,
+             **comb_error** -- As for a nuclide bin, per reaction at the
+             reaction's sites.
            - **reaction_weight** (*double[]*) -- Collision estimate of the
              reaction's reactions in each batch.
            - **products** (*char[][]*), **branching_ratio** (*double[]*) --

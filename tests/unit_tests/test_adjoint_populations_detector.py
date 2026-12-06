@@ -204,6 +204,25 @@ def test_ray_trees_match_probe_trees(detector_comb, run_in_tmpdir):
         for d, e in zip(check['difference'], check['error']):
             assert e.n == pytest.approx(d.n / 3.0)
 
+    # The exports carry each bin's comb error, interpolated from its check's
+    # ray lines onto the table's grid
+    with openmc.StatePoint(sp_path) as sp:
+        pops = sp.adjoint_populations
+        response = pops.detector_response(sp.get_tally(name='detector'))
+        response.export_photon_importance('comb_det.h5', model.materials[1])
+        pops.export_photon_importance('comb_imp.h5', model.materials[1])
+        for path, source in (('comb_imp.h5', pops), ('comb_det.h5', response)):
+            with h5py.File(path, 'r') as f:
+                assert len(f['nuclides']) > 0
+                for name, g in f['nuclides'].items():
+                    check = source.comb_check(nuclide=name)
+                    err = np.array([e.n for e in check['error']])
+                    ok = np.isfinite(err)
+                    np.testing.assert_allclose(
+                        g['comb_error'][()],
+                        np.interp(g['energy'][()], check['energy'][ok],
+                                  err[ok]))
+
     points = detector_comb.get('photoneutron_ray_detector_comb_points')
     assert n_trees == detector_comb.get('photoneutron_ray_detector_trees', 1)
     if points:

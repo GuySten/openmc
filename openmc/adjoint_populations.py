@@ -810,7 +810,7 @@ class AdjointPopulations:
             one, uncertainties.UFloat), 'error' (the comb's estimated
             relative error, difference / 3), 'z' (difference over its
             sigma), 'verdict' per line and 'overall'. A line FAILs if its
-            error is significant (\|z\| > 3) and above tol, is
+            error is significant (``|z| > 3``) and above tol, is
             'inconclusive' if the error's sigma alone is above tol, and
             passes otherwise; 'overall' is the worst (inconclusive without
             lines). Lines without importance are left out.
@@ -1120,7 +1120,12 @@ class AdjointPopulations:
           over any set of batches;
         - ``fission_weight`` [batch]: the collision estimate of the bin's
           fissions per batch, with the attribute ``fission_fraction``, the
-          bin's share of all fissions.
+          bin's share of all fissions;
+        - ``comb_error`` [energy], if the run used the comb check: the
+          rays' comb's estimated relative error of the importance on the
+          grid (signed: the importance is about the true one times one
+          plus it; a third of the two-comb difference, :meth:`comb_check`),
+          interpolated from the ray lines.
 
         and the attribute ``reactions`` (the probed reactions' labels, e.g.
         'Al27(n,gamma)'), with one group per probed reaction,
@@ -1216,6 +1221,7 @@ class AdjointPopulations:
                 g['fission_weight'] = fw[:, j]
                 g.attrs['fission_fraction'] = \
                     fw[:, j].sum() / total if total > 0 else 0.0
+                self._write_comb_error(g, imp.energy, name, d)
             # The probed reactions: importance per reaction at their sites,
             # carrying the reactions per fission
             f.attrs['reactions'] = np.array(
@@ -1232,6 +1238,7 @@ class AdjointPopulations:
                 g['std_dev'] = imp.std_dev
                 g['batch_numerator'] = imp._batch_numerators(imp.energy)
                 g['reaction_weight'] = fw[:, j]
+                self._write_comb_error(g, imp.energy, label, d)
                 g.attrs['reactions_per_fission'] = \
                     fw[:, j].sum() / total if total > 0 else 0.0
                 made = branching.get(label)
@@ -1241,6 +1248,18 @@ class AdjointPopulations:
                     g['products'] = np.array([n.encode() for n in made],
                                              dtype='S')
                     g['branching_ratio'] = np.array(list(made.values()))
+
+    def _write_comb_error(self, group, energy, name, depth):
+        """The comb check's error of a bin's table, if the run checked."""
+        if not self.ray_comb_check:
+            return
+        try:
+            check = self.comb_check(nuclide=name, depth=depth)
+        except ValueError:
+            return
+        err = _comb_error_on(energy, check)
+        if err is not None:
+            group['comb_error'] = err
 
     def photoneutron_reactivity(self, depth=None):
         """Reactivity added by the photoneutrons, 1/k - 1/k'."""
@@ -1791,7 +1810,9 @@ class DetectorResponse:
         standard deviation, when known; ``labels`` (JSON) names the
         response's bin (:attr:`labels`); a ``reading`` given here is written
         as the attributes ``reading`` and ``reading_std_dev``, to use instead
-        of ``fission_reading``.
+        of ``fission_reading``. If the run used the comb check, each table
+        has ``comb_error``, the comb's estimated relative error of the
+        reading (:meth:`comb_check`), as in the importance's file.
 
         Parameters
         ----------
@@ -1850,6 +1871,13 @@ class DetectorResponse:
                 g['batch_numerator'] = num
                 g['fission_weight'] = fw[:, index[name]]
                 g.attrs['fission_fraction'] = frac
+                if pops.ray_comb_check and self._off_rayc < self._n_cat:
+                    try:
+                        err = _comb_error_on(grid, self.comb_check(name))
+                    except ValueError:
+                        err = None
+                    if err is not None:
+                        g['comb_error'] = err
 
     def direct_response(self, target, energies, cross_sections=None):
         """Direct detector reading per photon born at a fission: the
@@ -2070,6 +2098,18 @@ def _detector_direct_batches(resp, target, energies, cross_sections):
             for i, E in enumerate(energies):
                 out[i] += w[j, o] * P.fold_batches([E], [1.0])
     return energies, out
+
+
+def _comb_error_on(grid, check):
+    """The comb's estimated relative error from a two-comb check (signed:
+    a third of the difference, 'error'), interpolated from the ray lines
+    onto a table's energy grid (held at the end values outside them); None
+    without lines."""
+    err = np.array([e.n for e in check['error']], dtype=float)
+    ok = np.isfinite(err)
+    if not ok.any():
+        return None
+    return np.interp(np.asarray(grid, float), check['energy'][ok], err[ok])
 
 
 def _two_comb(energies, fine, coarse, tol=0.01):

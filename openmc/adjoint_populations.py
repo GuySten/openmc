@@ -818,10 +818,16 @@ class AdjointPopulations:
         energies and hold the importance flat beyond them, so photoneutrons
         born outside the comb are invisible to the check. 'overall' takes
         the worst of the lines, each judged at two standard deviations, so
-        with many lines and few batches a chance FAIL or inconclusive grows
-        likelier. The estimated error, noise and all, is carried, signed,
-        into the share's standard deviation: where it is only noise, that
-        errs on the safe side.
+        with many lines and few batches a chance FAIL grows likelier. While
+        a line's Monte Carlo error is above the tolerance, the line is
+        judged against that error, and its estimated error's own standard
+        deviation is about a third of it: a comb with no error at all then
+        passes such a line only about two times in three, at any number of
+        batches, so 'inconclusive' is the usual verdict there and, with many
+        lines, 'overall' too; it says the check cannot see the comb's error
+        through the noise, not that there is one. The estimated error,
+        noise and all, is carried, signed, into the share's standard
+        deviation: where it is only noise, that errs on the safe side.
 
         Parameters
         ----------
@@ -1807,9 +1813,11 @@ class DetectorResponse:
             With a tally, the standard deviation of a sum over several bins
             is the sum of the bins' standard deviations, an upper bound, as
             the bins are scored by the same histories and the tally keeps no
-            covariance between them. It is a loose one: about 2 times the
-            true one over 40 energy bins, 8 times over a 6x6x6 mesh, over
-            20 times over both. Give a tally whose kept bins are one, e.g.
+            covariance between them. It can be a loose one: between 1
+            (bins that rise and fall together) and about sqrt(N) times the
+            true one for N independent bins; in one test model 2.4 times
+            over 40 energy bins, 8 times over a 6x6x6 mesh and 22 times over
+            both. Give a tally whose kept bins are one, e.g.
             the same detector without its energy or mesh filter (not
             ``tally.summation(...)``, whose standard deviation takes the
             bins as independent and so is too small).
@@ -1818,9 +1826,16 @@ class DetectorResponse:
         if tally is None:
             r = self._fission_reading_batches()
             return self._mean(r[:, None])[0]
-        def pick(given, own, names):
+        def pick(given, own, names, what):
             # by name or index; else the response's own, or the tally's
             # only one for a response that does not know its own
+            if isinstance(given, (bool, np.bool_)):
+                raise TypeError(f'{what}= takes a name or an index, not '
+                                f'{given!r}')
+            if given is None and own is None and len(names) > 1:
+                raise ValueError(
+                    f'Tally {tally.id} has several {what}s ({names}) and the '
+                    f'response does not know its own; give {what}=.')
             if given is None:
                 given = own
             if given is None and len(names) == 1:
@@ -1830,8 +1845,9 @@ class DetectorResponse:
                 given = names[given]
             return given
 
-        score = pick(score, self.score, list(tally.scores))
-        nuclide = pick(nuclide, self.nuclide, list(tally.nuclides))
+        score = pick(score, self.score, list(tally.scores), 'score')
+        nuclide = pick(nuclide, self.nuclide, list(tally.nuclides),
+                       'nuclide')
         if score is None or score not in tally.scores:
             raise ValueError(f'Tally {tally.id} has no score {score!r} '
                              f'(it has {tally.scores}); give score=.')

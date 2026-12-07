@@ -544,6 +544,15 @@ def test_detector_response_bins(run_in_tmpdir):
                                        selection=each[0].selection)
         assert bare.fission_reading(plain).n == pytest.approx(
             each[0].fission_reading(plain).n)
+        # a flag is no index; and a response that does not know its score
+        # is told to give one when the tally has several
+        with pytest.raises(TypeError, match='not True'):
+            each[0].fission_reading(plain, score=True)
+        import types
+        several = types.SimpleNamespace(id=99, scores=['fission', 'absorption'],
+                                        nuclides=['total'])
+        with pytest.raises(ValueError, match='several scores .* give score='):
+            bare.fission_reading(several)
         plain.filters = [plain.filters[0],
                          openmc.EnergyFilter([0.0, 1.0, 20.0e6])]
         with pytest.raises(ValueError):

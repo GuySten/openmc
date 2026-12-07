@@ -283,7 +283,8 @@ Present only if adjoint side populations were requested.
              coarse combs of the comb check [eV]: every other energy of the
              rays' and of the detector trees' comb, first to last (with an
              even number of energies, one interval is left to both). Present
-             only with the check (the second only with a detector comb).
+             only with the check (the second only with a detector comb or
+             several detector trees per ray root).
            - **ray_weight** (*double[]*) -- Summed uncollided photoneutron
              importance per batch, comb, probe bin, ray line, photoneutron
              target and depth, in that order. The comb axis has two entries

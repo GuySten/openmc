@@ -811,15 +811,17 @@ class AdjointPopulations:
         its reading, so the difference is about as noisy as a reading.
 
         The third holds for photoneutrons spread over the comb's intervals;
-        for a narrow line it lies between none (on a comb energy) and a half
-        (midway between two). Both combs share the end energies and hold the
-        importance flat beyond them, so photoneutrons born outside the comb
-        are invisible to the check. 'overall' takes the worst of the lines,
-        each judged at two standard deviations, so with many lines and few
-        batches a chance FAIL or inconclusive grows likelier. Where the
-        verdict is 'pass', the estimated error is mostly the check's own
-        noise; it is still carried, signed, into the share's standard
-        deviation, which so errs on the safe side.
+        for a narrow line the comb's error is anywhere from none (on an
+        energy only the comb has) to the whole difference (next to an energy
+        both combs share), a half midway, so the third can understate a
+        narrow line's error up to three times. Both combs share the end
+        energies and hold the importance flat beyond them, so photoneutrons
+        born outside the comb are invisible to the check. 'overall' takes
+        the worst of the lines, each judged at two standard deviations, so
+        with many lines and few batches a chance FAIL or inconclusive grows
+        likelier. The estimated error, noise and all, is carried, signed,
+        into the share's standard deviation: where it is only noise, that
+        errs on the safe side.
 
         Parameters
         ----------
@@ -1792,12 +1794,12 @@ class DetectorResponse:
             (usually less noisy): restricted to the response's selected
             bins, each matched to the tally's equal filter (same type and
             bins, and mesh), and summed over the rest of its bins
-        score : str, optional
-            Score of ``tally`` to read; by default the one this response
-            was read with
-        nuclide : str, optional
-            Nuclide of ``tally`` to read; by default the one this response
-            was read with
+        score : str or int, optional
+            Score of ``tally`` to read, by name or index; by default the one
+            this response was read with (or the tally's only score, for a
+            response that does not know its own)
+        nuclide : str or int, optional
+            Nuclide of ``tally`` to read, likewise
 
         Returns
         -------
@@ -1805,16 +1807,31 @@ class DetectorResponse:
             With a tally, the standard deviation of a sum over several bins
             is the sum of the bins' standard deviations, an upper bound, as
             the bins are scored by the same histories and the tally keeps no
-            covariance between them. For the tightest standard deviation
-            give a tally whose kept bins are one, e.g. the same detector
-            without its energy or mesh filter.
+            covariance between them. It is a loose one: about 2 times the
+            true one over 40 energy bins, 8 times over a 6x6x6 mesh, over
+            20 times over both. Give a tally whose kept bins are one, e.g.
+            the same detector without its energy or mesh filter (not
+            ``tally.summation(...)``, whose standard deviation takes the
+            bins as independent and so is too small).
 
         """
         if tally is None:
             r = self._fission_reading_batches()
             return self._mean(r[:, None])[0]
-        score = self.score if score is None else score
-        nuclide = self.nuclide if nuclide is None else nuclide
+        def pick(given, own, names):
+            # by name or index; else the response's own, or the tally's
+            # only one for a response that does not know its own
+            if given is None:
+                given = own
+            if given is None and len(names) == 1:
+                given = names[0]
+            if isinstance(given, (int, np.integer)) and \
+                    -len(names) <= given < len(names):
+                given = names[given]
+            return given
+
+        score = pick(score, self.score, list(tally.scores))
+        nuclide = pick(nuclide, self.nuclide, list(tally.nuclides))
         if score is None or score not in tally.scores:
             raise ValueError(f'Tally {tally.id} has no score {score!r} '
                              f'(it has {tally.scores}); give score=.')

@@ -267,21 +267,23 @@ Present only if adjoint side populations were requested.
              photoneutron comb [eV], given or built. Present only with rays, as are the
              datasets below.
            - **ray_detector_neutron_energies** (*double[]*),
-             **ray_detector_trees** (*int*) -- The detector trees' own comb
-             [eV] and their number per ray root. Present only if the
-             detector trees have a comb of their own.
+             **ray_detector_trees** (*int*) -- The comb the detector trees
+             start on [eV] and their number per ray root. Present only if
+             the detector trees have a comb of their own, or several trees
+             per ray root (then the rays' comb).
            - **ray_photon_energies** (*double[]*) -- The rays' line
              energies [eV]: the probe lines, each interval subdivided
              **ray_refinement** (*int*) times.
            - **ray_comb_check** (*int*) -- 1 if the comb check was on, else
              0. Absent from statepoints written before the check existed,
-             which had it off. A run continues only with the setting its
-             statepoint was written with.
+             which had it off. A run continues from an active-batch
+             statepoint only with the setting it was written with.
            - **ray_coarse_neutron_energies** (*double[]*),
              **ray_detector_coarse_neutron_energies** (*double[]*) -- The
              coarse combs of the comb check [eV]: every other energy of the
-             rays' and of the detector trees' comb. Present only with the
-             check (the second only with a detector comb).
+             rays' and of the detector trees' comb, first to last (with an
+             even number of energies, one interval is left to both). Present
+             only with the check (the second only with a detector comb).
            - **ray_weight** (*double[]*) -- Summed uncollided photoneutron
              importance per batch, comb, probe bin, ray line, photoneutron
              target and depth, in that order. The comb axis has two entries

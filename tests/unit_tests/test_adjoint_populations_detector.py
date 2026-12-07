@@ -536,6 +536,14 @@ def test_detector_response_bins(run_in_tmpdir):
             each[0].fission_reading(plain, score='absorption')
         with pytest.raises(ValueError, match='no nuclide'):
             each[0].fission_reading(plain, nuclide='U235')
+        # by index, and for a response built without its score and nuclide
+        # the tally's only ones
+        assert each[0].fission_reading(plain, score=0, nuclide=0).n == \
+            pytest.approx(each[0].fission_reading(plain).n)
+        bare = openmc.DetectorResponse(each[0].values, pops,
+                                       selection=each[0].selection)
+        assert bare.fission_reading(plain).n == pytest.approx(
+            each[0].fission_reading(plain).n)
         plain.filters = [plain.filters[0],
                          openmc.EnergyFilter([0.0, 1.0, 20.0e6])]
         with pytest.raises(ValueError):

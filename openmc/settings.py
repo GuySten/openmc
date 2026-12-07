@@ -34,6 +34,19 @@ _RES_SCAT_METHODS = {'dbrc', 'rvs'}
 _ENERGY_MAX_PARTICLES = ('neutron', 'photon', 'electron', 'positron')
 
 
+
+def _detector_tally_ids(value):
+    """IDs of the adjoint populations' detector tallies, given as tallies
+    or IDs; each must be named once, and at least one."""
+    cv.check_type('adjoint populations detector_tallies', value,
+                  Iterable, (Integral, openmc.Tally))
+    ids = [t.id if isinstance(t, openmc.Tally) else int(t) for t in value]
+    if not ids or len(set(ids)) != len(ids):
+        raise ValueError('detector_tallies must name at least one '
+                         'tally, each once.')
+    return ids
+
+
 class Settings:
     """Settings used for an OpenMC simulation.
 
@@ -1441,13 +1454,8 @@ class Settings:
             elif key == 'detector_tallies':
                 cv.check_type('adjoint populations detector_tallies', value,
                               Iterable, (Integral, openmc.Tally))
-                ids = [t.id if isinstance(t, openmc.Tally) else int(t)
-                       for t in value]
-                if not ids or len(set(ids)) != len(ids):
-                    raise ValueError('detector_tallies must name at least one '
-                                     'tally, each once.')
                 adjoint_populations = dict(adjoint_populations)
-                adjoint_populations[key] = ids
+                adjoint_populations[key] = _detector_tally_ids(value)
             elif key in ('photoneutron_fission_nuclides',
                          'photoneutron_targets'):
                 if isinstance(value, str):
@@ -2300,8 +2308,13 @@ class Settings:
                              'photoneutron_probe_energies',
                              'photoneutron_ray_neutron_energies'):
                     subelement.text = ' '.join(repr(float(e)) for e in value)
+                elif key == 'detector_tallies':
+                    # the dict may have been edited in place, past the
+                    # setter: a Tally there is written as its ID
+                    subelement.text = ' '.join(
+                        str(i) for i in _detector_tally_ids(value))
                 elif key in ('photoneutron_fission_nuclides',
-                             'photoneutron_targets', 'detector_tallies'):
+                             'photoneutron_targets'):
                     subelement.text = ' '.join(str(v) for v in value)
                 elif key == 'photoneutron_probe_reactions':
                     from openmc.photoneutron_probes import probe_reaction

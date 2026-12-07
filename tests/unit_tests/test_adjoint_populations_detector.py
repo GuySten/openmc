@@ -108,6 +108,22 @@ def test_settings_roundtrip(run_in_tmpdir):
                                  'detector_tallies': [3, 3]}
 
 
+def test_detector_tallies_edited_in_place(run_in_tmpdir):
+    # the guide's pattern: the getter's dict edited in place, past the
+    # setter, holds a Tally; the XML must name its ID
+    tally = openmc.Tally(tally_id=12)
+    s = openmc.Settings()
+    s.adjoint_populations = {'n_generation': 2}
+    pops = s.adjoint_populations
+    pops['detector_tallies'] = [tally]
+    s.export_to_xml()
+    assert openmc.Settings.from_xml().adjoint_populations[
+        'detector_tallies'] == [12]
+    pops['detector_tallies'] = [tally, 12]
+    with pytest.raises(ValueError, match='each once'):
+        s.export_to_xml()
+
+
 def test_filter_roundtrip(run_in_tmpdir):
     mesh = openmc.RegularMesh(mesh_id=4)
     mesh.lower_left = (-1.0, -1.0, -1.0)
@@ -872,6 +888,9 @@ def test_comb_check_by_mesh_bin(run_in_tmpdir):
             {'i': 1, 'j': 0, 'k': 0, 'x': 8.0, 'y': 0.0, 'z': 0.0}]
         for p, r in zip(parts, each):
             np.testing.assert_array_equal(r.values, p.values)
+            # one bin selected by hand is named as detector_responses names it
+            assert p.labels == r.labels
+        assert whole.labels == {}
 
         # the bin's labels, keff's sigma and a given reading in the export
         each[1].export_photon_importance(

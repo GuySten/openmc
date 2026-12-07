@@ -64,6 +64,29 @@ CLASS_FISSION_BRANCH = 3
 CLASS_DELAYED_BRANCH = 4
 
 
+def _bin_labels(f, i, centroids=None):
+    """Labels of bin i of a tally filter: a mesh element's indices 'i', 'j',
+    'k' (from 0) and Cartesian centroid 'x', 'y', 'z', else the filter's
+    class name and the bin. ``centroids`` caches each mesh's centroids."""
+    import warnings
+    import openmc
+    if isinstance(f, openmc.MeshFilter):
+        ijk = np.unravel_index(i, f.mesh.dimension, order='F')
+        centroids = {} if centroids is None else centroids
+        if id(f.mesh) not in centroids:
+            with warnings.catch_warnings():
+                # a cylindrical or spherical mesh warns that they are
+                # Cartesian
+                warnings.simplefilter('ignore')
+                centroids[id(f.mesh)] = np.asarray(f.mesh.centroids)
+        xyz = centroids[id(f.mesh)][ijk]
+        labels = dict(zip('ijk', (int(n) for n in ijk)))
+        labels.update(zip('xyz', (float(round(c, 6)) for c in xyz)))
+        return labels
+    b = f.bins[i]
+    return {type(f).__name__: b.tolist() if isinstance(b, np.ndarray) else b}
+
+
 class AdjointPopulations:
     """Adjoint side-population results read from a statepoint.
 
@@ -1413,6 +1436,9 @@ class AdjointPopulations:
         Returns
         -------
         openmc.DetectorResponse
+            With :attr:`DetectorResponse.labels` naming the bin when one bin
+            of each selected filter is kept, as :meth:`detector_responses`
+            names it
 
         """
         import openmc
@@ -1442,10 +1468,18 @@ class AdjointPopulations:
             shape[j] = int(mask.sum())
         values = np.moveaxis(values, i_root + 1, 1)
         values = values.reshape(self.n_batches, shape[i_root], -1).sum(axis=2)
-        return DetectorResponse(
+        resp = DetectorResponse(
             values.reshape(self.detector_source.shape), self, tally=tally,
             selection=selection, score=tally.scores[score],
             nuclide=tally.nuclides[nuclide])
+        # a single bin of every selected filter is named as
+        # detector_responses names it
+        if selection and all(m.sum() == 1 for _, m in selection):
+            for f, m in selection:
+                resp.labels.update(_bin_labels(
+                    f, int(np.flatnonzero(m)[0]),
+                    self.__dict__.setdefault('_centroids', {})))
+        return resp
 
     def detector_responses(self, tally, skip_empty=True, **kwargs):
         """The detector response of every bin of a detector tally's binned
@@ -1468,7 +1502,9 @@ class AdjointPopulations:
             With :attr:`DetectorResponse.labels` naming its bin: for a
             :class:`openmc.MeshFilter` the indices 'i', 'j', 'k' and the
             centroid 'x', 'y', 'z'; for another filter, its class name and
-            the bin. Nothing if the tally has no binned filter.
+            the bin. The indices count from 0, as numpy indexes
+            ``mesh.centroids``; the MeshFilter's own bins count from 1.
+            Nothing if the tally has no binned filter.
 
         """
         import itertools
@@ -1478,32 +1514,11 @@ class AdjointPopulations:
               not isinstance(f, openmc.AdjointRootFilter)]
         if not fs:
             return
-        # Cartesian centroids, once per mesh (a cylindrical or spherical
-        # mesh warns that they are Cartesian)
-        centroids = {}
-        for f in fs:
-            if isinstance(f, openmc.MeshFilter):
-                with warnings.catch_warnings():
-                    warnings.simplefilter('ignore')
-                    centroids[id(f)] = np.asarray(f.mesh.centroids)
         for idx in itertools.product(*(range(f.num_bins) for f in fs)):
-            labels = {}
-            for f, i in zip(fs, idx):
-                if isinstance(f, openmc.MeshFilter):
-                    ijk = np.unravel_index(i, f.mesh.dimension, order='F')
-                    labels.update(zip('ijk', (int(n) for n in ijk)))
-                    xyz = centroids[id(f)][ijk]
-                    labels.update(zip('xyz', (float(round(c, 6))
-                                              for c in xyz)))
-                else:
-                    b = f.bins[i]
-                    labels[type(f).__name__] = b.tolist() \
-                        if isinstance(b, np.ndarray) else b
             resp = self.detector_response(tally, bins=dict(zip(fs, idx)),
                                           **kwargs)
             if skip_empty and not resp.values.any():
                 continue
-            resp.labels = labels
             yield resp
 
     @staticmethod

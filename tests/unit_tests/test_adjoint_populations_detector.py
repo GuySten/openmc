@@ -498,6 +498,11 @@ def test_restart_with_rays(run_in_tmpdir):
     for before, after in zip(*results):
         np.testing.assert_array_equal(before, after)
 
+    # the other comb-check setting is named, not a size mismatch
+    model.settings.adjoint_populations['photoneutron_ray_comb_check'] = False
+    with pytest.raises(RuntimeError, match='photoneutron_ray_comb_check on'):
+        model.run(restart_file='statepoint.4.h5', threads=1, **run_kwargs())
+
 
 def test_detector_response_bins(run_in_tmpdir):
     """Selecting bins of a detector tally's other filters: the parts of a
@@ -525,6 +530,12 @@ def test_detector_response_bins(run_in_tmpdir):
             assert reading.s == pytest.approx(plain.std_dev.ravel()[i])
         whole = pops.detector_response(tally).fission_reading(plain)
         assert whole.n == pytest.approx(plain.mean.sum())
+        # bins scored by the same histories: the sd is the upper bound
+        assert whole.s == pytest.approx(plain.std_dev.sum())
+        with pytest.raises(ValueError, match='no score'):
+            each[0].fission_reading(plain, score='absorption')
+        with pytest.raises(ValueError, match='no nuclide'):
+            each[0].fission_reading(plain, nuclide='U235')
         plain.filters = [plain.filters[0],
                          openmc.EnergyFilter([0.0, 1.0, 20.0e6])]
         with pytest.raises(ValueError):

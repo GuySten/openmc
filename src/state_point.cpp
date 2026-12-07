@@ -520,6 +520,12 @@ extern "C" int openmc_statepoint_load(const char* filename)
   // Set current batch number
   simulation::current_batch = simulation::restart_batch;
 
+  // A restart under the other comb-check setting would fail on the
+  // detector tallies' sizes: say which setting
+  if (mpi::master && settings::run_mode == RunMode::EIGENVALUE) {
+    adjpop::check_restart_layout(file_id);
+  }
+
   // Read tallies to master. If we are using Parallel HDF5, all processes
   // need to be included in the HDF5 calls.
 #ifdef PHDF5

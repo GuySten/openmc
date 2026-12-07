@@ -5,7 +5,11 @@ Photon Importance File Format
 =============================
 
 Written by :meth:`openmc.AdjointPopulations.export_photon_importance` from a
-run with probe photons, for folding delayed-photon sources outside OpenMC. A
+run with probe photons, for folding delayed-photon sources outside OpenMC,
+and by :meth:`openmc.DetectorResponse.export_photon_importance` for a
+detector's reading instead of the importance. A detector response's file has
+no **delayed_importance**, **fission_lifetime** or probed reactions; it has
+**fission_reading** instead. A
 delayed-photon source :math:`S_j(E)` per fission of the nuclides of bin
 :math:`j` gives the effective delayed photoneutron fraction
 
@@ -93,7 +97,7 @@ photons :math:`S_r(E)` of what it makes, per atom made, add
            - **fission_weight** (*double[]*) -- Collision estimate of the bin's
              fissions in each batch.
            - **comb_error** (*double[]*) -- Only if the run used the ray
-             comb check (``ray_comb_check``): the comb's estimated relative
+             comb check (``photoneutron_ray_comb_check``): the comb's estimated relative
              error of **importance** on **energy**, signed (**importance** is
              about the true value times one plus it), a third of the
              coarse-to-fine comb difference interpolated from the ray lines.
@@ -116,7 +120,8 @@ listed in the root attribute **reactions** (*char[][]*):
                else 'none' (no chain was given, or it lacks the reaction).
 
 :Datasets: - **energy**, **importance**, **std_dev**, **batch_numerator**,
-             **comb_error** -- As for a nuclide bin, per reaction at the
+             **comb_error**, **comb_error_std_dev** -- As for a nuclide bin,
+             per reaction at the
              reaction's sites.
            - **reaction_weight** (*double[]*) -- Collision estimate of the
              reaction's reactions in each batch.

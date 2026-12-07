@@ -208,8 +208,8 @@ class AdjointPopulations:
         prompt fission neutrons and the delayed groups.
     detector_coarse_offset : int or None
         The first of the ray lines' categories read with the coarse comb of
-        the comb check, which run to the last category (the last category
-        itself without the check)
+        the comb check, which run to the last category (the number of
+        categories, one past the last, without the check)
     n_detector_histories : int
         Histories transported in detector trees
     detector_batch_values : dict of int to numpy.ndarray
@@ -809,6 +809,17 @@ class AdjointPopulations:
         such as a reaction threshold). Both readings come from the same
         trees; the trees at the energies only the fine comb has score only
         its reading, so the difference is about as noisy as a reading.
+
+        The third holds for photoneutrons spread over the comb's intervals;
+        for a narrow line it lies between none (on a comb energy) and a half
+        (midway between two). Both combs share the end energies and hold the
+        importance flat beyond them, so photoneutrons born outside the comb
+        are invisible to the check. 'overall' takes the worst of the lines,
+        each judged at two standard deviations, so with many lines and few
+        batches a chance FAIL or inconclusive grows likelier. Where the
+        verdict is 'pass', the estimated error is mostly the check's own
+        noise; it is still carried, signed, into the share's standard
+        deviation, which so errs on the safe side.
 
         Parameters
         ----------
@@ -1425,7 +1436,8 @@ class AdjointPopulations:
         values = values.reshape(self.n_batches, shape[i_root], -1).sum(axis=2)
         return DetectorResponse(
             values.reshape(self.detector_source.shape), self, tally=tally,
-            selection=selection)
+            selection=selection, score=tally.scores[score],
+            nuclide=tally.nuclides[nuclide])
 
     def detector_responses(self, tally, skip_empty=True, **kwargs):
         """The detector response of every bin of a detector tally's binned
@@ -1452,18 +1464,27 @@ class AdjointPopulations:
 
         """
         import itertools
+        import warnings
         import openmc
         fs = [f for f in tally.filters if f.num_bins > 1 and
               not isinstance(f, openmc.AdjointRootFilter)]
         if not fs:
             return
+        # Cartesian centroids, once per mesh (a cylindrical or spherical
+        # mesh warns that they are Cartesian)
+        centroids = {}
+        for f in fs:
+            if isinstance(f, openmc.MeshFilter):
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    centroids[id(f)] = np.asarray(f.mesh.centroids)
         for idx in itertools.product(*(range(f.num_bins) for f in fs)):
             labels = {}
             for f, i in zip(fs, idx):
                 if isinstance(f, openmc.MeshFilter):
                     ijk = np.unravel_index(i, f.mesh.dimension, order='F')
                     labels.update(zip('ijk', (int(n) for n in ijk)))
-                    xyz = f.mesh.centroids[ijk]
+                    xyz = centroids[id(f)][ijk]
                     labels.update(zip('xyz', (float(round(c, 6))
                                               for c in xyz)))
                 else:
@@ -1554,13 +1575,18 @@ class DetectorResponse:
         The detector tally it was read from
     selection : list of (openmc.Filter, numpy.ndarray)
         The selected bins: each filter of the tally with a bin mask
+    score : str or None
+        The tally score read
+    nuclide : str or None
+        The tally nuclide read
     labels : dict
         Names of the selected bin, from
         :meth:`AdjointPopulations.detector_responses`
 
     """
 
-    def __init__(self, values, populations, tally=None, selection=()):
+    def __init__(self, values, populations, tally=None, selection=(),
+                 score=None, nuclide=None):
         self.values = np.asarray(values, float)
         self._pops = populations
         self.source = populations.detector_source
@@ -1570,6 +1596,8 @@ class DetectorResponse:
         self._off_rayc = populations.detector_coarse_offset
         self.tally = tally
         self.selection = list(selection)
+        self.score = score
+        self.nuclide = nuclide
         self.labels = {}
 
     @property
@@ -1751,7 +1779,7 @@ class DetectorResponse:
         s = (self.values * self.source).sum(axis=2) / n
         return s[:, :self._off_pn].sum(axis=1)
 
-    def fission_reading(self, tally=None):
+    def fission_reading(self, tally=None, score=None, nuclide=None):
         """Reading of one generation of fission neutrons (prompt and
         delayed) per fission neutron of the run, r: the detector trees'
         steady-state signal of the fission neutrons, as an ordinary tally
@@ -1763,20 +1791,41 @@ class DetectorResponse:
             An ordinary tally of the same detector to read r from instead
             (usually less noisy): restricted to the response's selected
             bins, each matched to the tally's equal filter (same type and
-            bins, and mesh), and summed over the rest, nuclides and scores
-            included
+            bins, and mesh), and summed over the rest of its bins
+        score : str, optional
+            Score of ``tally`` to read; by default the one this response
+            was read with
+        nuclide : str, optional
+            Nuclide of ``tally`` to read; by default the one this response
+            was read with
 
         Returns
         -------
         uncertainties.UFloat
+            With a tally, the standard deviation of a sum over several bins
+            is the sum of the bins' standard deviations, an upper bound, as
+            the bins are scored by the same histories and the tally keeps no
+            covariance between them. For the tightest standard deviation
+            give a tally whose kept bins are one, e.g. the same detector
+            without its energy or mesh filter.
 
         """
         if tally is None:
             r = self._fission_reading_batches()
             return self._mean(r[:, None])[0]
-        shape = [f.num_bins for f in tally.filters] + [-1]
-        m = np.asarray(tally.mean).reshape(shape)
-        v = (np.asarray(tally.std_dev) ** 2).reshape(shape)
+        score = self.score if score is None else score
+        nuclide = self.nuclide if nuclide is None else nuclide
+        if score is None or score not in tally.scores:
+            raise ValueError(f'Tally {tally.id} has no score {score!r} '
+                             f'(it has {tally.scores}); give score=.')
+        if nuclide is None or nuclide not in tally.nuclides:
+            raise ValueError(f'Tally {tally.id} has no nuclide {nuclide!r} '
+                             f'(it has {tally.nuclides}); give nuclide=.')
+        i_s = tally.scores.index(score)
+        i_n = tally.get_nuclide_index(nuclide)
+        shape = [f.num_bins for f in tally.filters]
+        m = np.asarray(tally.mean)[:, i_n, i_s].reshape(shape)
+        sd = np.asarray(tally.std_dev)[:, i_n, i_s].reshape(shape)
         for f, mask in self.selection:
             k = next((k for k, g in enumerate(tally.filters) if g == f),
                      None)
@@ -1785,8 +1834,8 @@ class DetectorResponse:
                     f'Tally {tally.id} has no filter equal to the selected '
                     f'{type(f).__name__} (same type and bins).')
             m = np.compress(mask, m, axis=k)
-            v = np.compress(mask, v, axis=k)
-        return ufloat(float(m.sum()), float(np.sqrt(v.sum())))
+            sd = np.compress(mask, sd, axis=k)
+        return ufloat(float(m.sum()), float(sd.sum()))
 
     def _direct_tables(self, target, rtol=0.01, floor=1.0e-3, e_max=None,
                        cross_sections=None):

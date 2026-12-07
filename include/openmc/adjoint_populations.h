@@ -270,6 +270,11 @@ double probe_trigger_ratio(int& worst_bin, double& worst_energy);
 //! Write the per-batch sums to a statepoint
 void write_results(hid_t file_id);
 
+//! Stop with a message naming the comb check when a restart statepoint was
+//! written with the other comb-check setting; called before the tallies are
+//! read, whose sizes it changes.
+void check_restart_layout(hid_t file_id);
+
 //! Read the per-batch sums and counters that write_results() wrote back from
 //! a restart statepoint, so that the restarted run continues them. Called on
 //! the master rank, after init().

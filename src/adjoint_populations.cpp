@@ -2933,6 +2933,28 @@ void write_results(hid_t file_id)
   close_group(group);
 }
 
+void check_restart_layout(hid_t file_id)
+{
+  // The comb check changes the layout of the ray weights and the size of the
+  // detector tallies, so name it before the tallies are read with the wrong
+  // size. A statepoint written before the comb check has none.
+  if (settings::adjpop_n_generation <= 0 || !rays_on() ||
+      !object_exists(file_id, "adjoint_populations"))
+    return;
+  hid_t group = open_group(file_id, "adjoint_populations");
+  if (object_exists(group, "ray_weight")) {
+    int value = 0;
+    if (object_exists(group, "ray_comb_check"))
+      read_dataset(group, "ray_comb_check", value, true);
+    if ((value != 0) != comb_check_on())
+      fatal_error(fmt::format(
+        "The restart statepoint was written with photoneutron_ray_comb_check "
+        "{0}; set it {0} in <adjoint_populations> to continue the run.",
+        value != 0 ? "on" : "off"));
+  }
+  close_group(group);
+}
+
 void read_results(hid_t file_id)
 {
   if (settings::adjpop_n_generation <= 0)

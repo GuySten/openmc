@@ -218,13 +218,17 @@ class Settings:
             photoneutron energies the rays make, so that every comb energy
             gets about the same share of the trees; not below 1 eV. Turns on
             ray probes as ``photoneutron_ray_neutron_energies`` does, which
-            it is an alternative to.
+            it is an alternative to. With ``photoneutron_ray_comb_check`` an
+            even number is rounded up, so the coarse comb halves every
+            interval.
         :photoneutron_ray_detector_comb_points: Number of energies of a
             comb of the detector trees' own (int, at least 2), built as
             ``photoneutron_ray_comb_points`` is: a ray root's detector trees
             start on it instead of at the root's energy, so that the detector
             reading can be resolved more finely in photoneutron energy than
-            the importance, at the cost of one-generation trees only.
+            the importance, at the cost of one-generation trees only. An
+            even number is rounded up with the comb check, as for
+            ``photoneutron_ray_comb_points``.
         :photoneutron_ray_detector_trees: Detector trees per ray root, each
             at its own energy of the detector trees' comb (stratified), the
             root's weight split among them (int, default 1; above 1 without

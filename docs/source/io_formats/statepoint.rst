@@ -266,12 +266,27 @@ Present only if adjoint side populations were requested.
            - **ray_neutron_energies** (*double[]*) -- The ray probes'
              photoneutron comb [eV], given or built. Present only with rays, as are the
              datasets below.
+           - **ray_detector_neutron_energies** (*double[]*),
+             **ray_detector_trees** (*int*) -- The detector trees' own comb
+             [eV] and their number per ray root. Present only if the
+             detector trees have a comb of their own.
            - **ray_photon_energies** (*double[]*) -- The rays' line
              energies [eV]: the probe lines, each interval subdivided
              **ray_refinement** (*int*) times.
+           - **ray_comb_check** (*int*) -- 1 if the comb check was on, else
+             0. Absent from statepoints written before the check existed,
+             which had it off. A run continues only with the setting its
+             statepoint was written with.
+           - **ray_coarse_neutron_energies** (*double[]*),
+             **ray_detector_coarse_neutron_energies** (*double[]*) -- The
+             coarse combs of the comb check [eV]: every other energy of the
+             rays' and of the detector trees' comb. Present only with the
+             check (the second only with a detector comb).
            - **ray_weight** (*double[]*) -- Summed uncollided photoneutron
-             importance per batch, probe bin, ray line, photoneutron target
-             and depth.
+             importance per batch, comb, probe bin, ray line, photoneutron
+             target and depth, in that order. The comb axis has two entries
+             with the comb check, the comb then the coarse comb, and one
+             without.
            - **ray_comb_weight** (*double[]*) -- The ray trees' summed
              weight per batch, probe bin, comb energy and depth.
            - **ray_fission_weight** (*double[]*) -- Fission weight of the
@@ -282,6 +297,24 @@ Present only if adjoint side populations were requested.
              ray segments walked.
            - **ray_root_fraction** (*double*) -- Ray roots per generation as
              a fraction of the particles.
+           - **detector_source** (*double[]*) -- The detector trees' source
+             weight per batch, category and origin bin, summed over the
+             batch's generations. Present only with detector tallies, as
+             are the datasets below.
+           - **detector_n_origin_bins** (*int*) -- Number of origin bins (the
+             mesh elements of the detector tallies' AdjointRootFilter).
+           - **detector_categories** (*int[4]*) -- The first category of the
+             driver photoneutrons, of the probes and of the rays, and the
+             number of categories. Categories 0 and 1 to 8 are the prompt
+             fission neutrons and the delayed groups.
+           - **detector_coarse_offset** (*int*) -- The first of the ray
+             lines' categories read with the coarse comb of the comb check;
+             the number of categories without the check.
+           - **n_detector_histories** (*int8_t*) -- Histories transported in
+             detector trees.
+           - **detector_tally_ids** (*int[]*), **detector_tally_<id>**
+             (*double[]*) -- Each detector tally's values per batch, filter
+             bin, nuclide and score. Present only if tallies are reduced.
 
 **/runtime/**
 

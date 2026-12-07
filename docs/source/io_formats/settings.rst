@@ -227,7 +227,10 @@ sub-elements:
     factors of a coarse comb, every other energy of its comb from the
     first to the last, and its energy is drawn from an even mixture of the
     two combs' weights. Each ray line's importance and detector reading so
-    come out with both combs from the same trees, at no extra trees.
+    come out with both combs from the same trees, at no extra trees; the
+    energies only the comb has then get about half as many trees as the
+    others, so lines whose photoneutrons sit there read up to about 1.4
+    times noisier than without the check.
     Halving the spacing cuts linear interpolation's error about four times
     where the function is smooth, so the comb's own error is about a third
     of the difference, about a half at a kink such as a threshold
@@ -241,8 +244,15 @@ sub-elements:
     of points leaves one interval, the finest in lethargy of every other one, to
     both combs,
     and lines whose photoneutrons fall there read the same with both and
-    come out inconclusive. The detector tallies get a second set of
-    ray-line bins.
+    come out inconclusive. Both combs share the first and last energy and
+    hold the reading flat beyond them, so the check cannot see an error
+    from photoneutrons born outside the comb. The third holds for
+    photoneutrons spread over the comb's intervals; for a narrow line it
+    lies between none (on an energy of the comb) and a half (midway
+    between two). The detector tallies get a second set of ray-line bins,
+    and the statepoint's layout changes with this setting: to continue a
+    run from a statepoint, use the setting it was written with (off for
+    one written before the check existed).
 
     *Default*: true
 
